@@ -10,8 +10,11 @@ import (
 	"syscall"
 	"time"
 
+	"bakeorder/app/repository"
+	"bakeorder/app/service"
 	"bakeorder/config"
 	"bakeorder/database"
+	"bakeorder/helper"
 	"bakeorder/route"
 
 	"github.com/gofiber/fiber/v2"
@@ -51,6 +54,11 @@ func run() error {
 		return nil
 	}
 
+	jwtMgr, err := helper.NewJWTManager(cfg.JWTSecret, cfg.JWTAccessTTL)
+	if err != nil {
+		return err
+	}
+
 	ctx, stop := signal.NotifyContext(
 		context.Background(),
 		os.Interrupt,
@@ -83,11 +91,26 @@ func run() error {
 		}
 	}()
 
-	app := fiber.New(fiber.Config{
-		AppName: "BakeOrder API",
-	})
+	roleRepo := repository.NewRoleRepository(pgPool)
+	grants, err := roleRepo.LoadPermissions(dbCtx)
+	if err != nil {
+		return err
+	}
+	perms := service.NewPermissionSet(grants)
 
-	route.SetupRoutes(app, pgPool, mongoClient)
+	userRepo := repository.NewUserRepository(pgPool)
+	tokenRepo := repository.NewRefreshTokenRepository(pgPool)
+	authSvc := service.NewAuthService(userRepo, tokenRepo, jwtMgr, cfg.JWTRefreshTTL)
+
+	app := config.NewApp(cfg)
+
+	route.SetupRoutes(app, route.Dependencies{
+		PGPool:      pgPool,
+		MongoClient: mongoClient,
+		JWT:         jwtMgr,
+		Permissions: perms,
+		AuthService: authSvc,
+	})
 
 	go func() {
 		<-ctx.Done()

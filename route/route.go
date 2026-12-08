@@ -1,20 +1,28 @@
-
 package route
 
 import (
 	"context"
 	"time"
 
+	"bakeorder/app/model"
+	"bakeorder/app/service"
+	"bakeorder/helper"
+	"bakeorder/middleware"
+
 	"github.com/gofiber/fiber/v2"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 )
 
-func SetupRoutes(
-	app *fiber.App,
-	pgPool *pgxpool.Pool,
-	mongoClient *mongo.Client,
-) {
+type Dependencies struct {
+	PGPool      *pgxpool.Pool
+	MongoClient *mongo.Client
+	JWT         *helper.JWTManager
+	Permissions *service.PermissionSet
+	AuthService *service.AuthService
+}
+
+func SetupRoutes(app *fiber.App, deps Dependencies) {
 	api := app.Group("/api/v1")
 
 	api.Get("/health", func(c *fiber.Ctx) error {
@@ -25,23 +33,34 @@ func SetupRoutes(
 		mongoStatus := "connected"
 		httpStatus := fiber.StatusOK
 
-		if pgPool == nil || pgPool.Ping(ctx) != nil {
+		if deps.PGPool == nil || deps.PGPool.Ping(ctx) != nil {
 			postgresStatus = "disconnected"
 			httpStatus = fiber.StatusServiceUnavailable
 		}
 
-		if mongoClient == nil || mongoClient.Ping(ctx, nil) != nil {
+		if deps.MongoClient == nil || deps.MongoClient.Ping(ctx, nil) != nil {
 			mongoStatus = "disconnected"
 			httpStatus = fiber.StatusServiceUnavailable
 		}
 
-		return c.Status(httpStatus).JSON(fiber.Map{
-			"success": httpStatus == fiber.StatusOK,
-			"message": "BakeOrder API health check",
-			"data": fiber.Map{
-				"postgres": postgresStatus,
-				"mongodb":  mongoStatus,
-			},
+		data := map[string]string{
+			"postgres": postgresStatus,
+			"mongodb":  mongoStatus,
+		}
+		if httpStatus == fiber.StatusOK {
+			return helper.Success(c, data, "BakeOrder API health check")
+		}
+		return c.Status(httpStatus).JSON(model.WebResponse{
+			Success: false,
+			Message: "BakeOrder API health check",
+			Data:    data,
 		})
 	})
+
+	if deps.AuthService != nil {
+		auth := api.Group("/auth", middleware.RequireJSON())
+		auth.Post("/register", deps.AuthService.Register)
+		auth.Post("/login", middleware.LoginRateLimiter(10, time.Minute), deps.AuthService.Login)
+		auth.Post("/refresh", deps.AuthService.Refresh)
+	}
 }
