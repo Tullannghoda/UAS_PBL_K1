@@ -1,9 +1,13 @@
-
 package route
 
 import (
 	"context"
 	"time"
+
+	"bakeorder/app/handler"
+	"bakeorder/app/repository"
+	"bakeorder/app/service"
+	"bakeorder/config"
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -14,6 +18,7 @@ func SetupRoutes(
 	app *fiber.App,
 	pgPool *pgxpool.Pool,
 	mongoClient *mongo.Client,
+	cfg *config.Config,
 ) {
 	api := app.Group("/api/v1")
 
@@ -44,4 +49,33 @@ func SetupRoutes(
 			},
 		})
 	})
+
+	if pgPool == nil || cfg == nil {
+		return
+	}
+
+	orderRepo := repository.NewPostgresOrderRepository(pgPool)
+	txManager := repository.NewTxManager(pgPool)
+	orderService := service.NewOrderService(orderRepo, txManager)
+
+	orderHandler := handler.NewOrderHandler(
+		orderService,
+		cfg.UploadDir,
+		cfg.MaxUploadSizeMB,
+	)
+
+	orders := api.Group("/orders")
+
+	// Endpoint publik.
+	orders.Post("/estimate", orderHandler.Estimate)
+	orders.Post("/", orderHandler.Create)
+
+	// Endpoint yang membutuhkan autentikasi.
+	orders.Get("/me", orderHandler.Mine)
+	orders.Post("/:id/cancel", orderHandler.Cancel)
+
+	// Endpoint khusus admin/kasir.
+	orders.Get("/", orderHandler.List)
+	orders.Patch("/:id/status", orderHandler.UpdateStatus)
+	orders.Post("/:id/payment/confirm", orderHandler.ConfirmPayment)
 }
