@@ -1,0 +1,26 @@
+﻿FROM golang:1.27.3-alpine AS builder
+
+WORKDIR /app
+
+RUN apk add --no-cache git ca-certificates
+
+COPY go.mod go.sum ./
+RUN go mod download
+
+COPY . .
+
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /bakeorder .
+
+FROM alpine:3.22
+
+RUN apk add --no-cache ca-certificates tzdata
+
+WORKDIR /app
+
+COPY --from=builder /bakeorder /app/bakeorder
+
+RUN mkdir -p /app/logs /app/uploads
+
+EXPOSE 3000
+
+ENTRYPOINT ["/app/bakeorder"]

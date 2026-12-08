@@ -1,0 +1,613 @@
+package service
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"bakeorder/app/model"
+	"bakeorder/app/repository"
+
+	"github.com/jackc/pgx/v5"
+)
+
+var (
+	ErrInvalidOrderRequest  = errors.New("permintaan pesanan tidak valid")
+	ErrMinimumOrderQty      = errors.New("jumlah pesanan kurang dari minimum")
+	ErrLeadTimeNotMet       = errors.New("waktu pengambilan belum memenuhi lead time")
+	ErrDailyCapacityReached = errors.New("kapasitas produksi harian sudah penuh")
+)
+
+type OrderService struct {
+	repo      repository.OrderRepository
+	txManager repository.TxManager
+	now       func() time.Time
+}
+
+func NewOrderService(
+	repo repository.OrderRepository,
+	txManager repository.TxManager,
+) *OrderService {
+	return &OrderService{
+		repo:      repo,
+		txManager: txManager,
+		now:       time.Now,
+	}
+}
+
+type categoryLoad struct {
+	activeOrderCount int
+	maxDailyOrders   int
+	pricing          model.ProductPricing
+}
+
+type preparedOrderItem struct {
+	item     model.OrderItem
+	toppings []model.OrderItemTopping
+}
+
+func validateOrderItems(items []model.OrderItemRequest) error {
+	if len(items) == 0 {
+		return fmt.Errorf("%w: minimal harus ada satu item", ErrInvalidOrderRequest)
+	}
+
+	for i, item := range items {
+		if item.ProductID <= 0 {
+			return fmt.Errorf("%w: product_id item ke-%d tidak valid", ErrInvalidOrderRequest, i+1)
+		}
+		if item.Quantity <= 0 {
+			return fmt.Errorf("%w: quantity item ke-%d harus lebih dari nol", ErrInvalidOrderRequest, i+1)
+		}
+		if item.VariantID != nil && *item.VariantID <= 0 {
+			return fmt.Errorf("%w: variant_id item ke-%d tidak valid", ErrInvalidOrderRequest, i+1)
+		}
+	}
+	return nil
+}
+
+func validateCreateRequest(req model.CreateOrderRequest) error {
+	if strings.TrimSpace(req.CustomerName) == "" {
+		return fmt.Errorf("%w: nama pelanggan wajib diisi", ErrInvalidOrderRequest)
+	}
+	if strings.TrimSpace(req.CustomerPhone) == "" {
+		return fmt.Errorf("%w: nomor telepon wajib diisi", ErrInvalidOrderRequest)
+	}
+	if req.PickupAt.IsZero() {
+		return fmt.Errorf("%w: waktu pengambilan wajib diisi", ErrInvalidOrderRequest)
+	}
+	return validateOrderItems(req.Items)
+}
+
+func calculateUnitPrice(pricing model.ProductPricing) int64 {
+	unitPrice := pricing.BasePrice + pricing.VariantAdjustment
+
+	for _, topping := range pricing.Toppings {
+		unitPrice += topping.ExtraPrice
+	}
+
+	return unitPrice
+}
+
+func (s *OrderService) prepareItems(
+	ctx context.Context,
+	repo repository.OrderRepository,
+	requestItems []model.OrderItemRequest,
+	referenceImageURL *string,
+) ([]preparedOrderItem, map[int64]model.ProductPricing, int64, error) {
+	prepared := make([]preparedOrderItem, 0, len(requestItems))
+	pricings := make(map[int64]model.ProductPricing)
+	var totalPrice int64
+
+	for i, requestItem := range requestItems {
+		pricing, err := repo.GetProductPricing(
+			ctx,
+			requestItem.ProductID,
+			requestItem.VariantID,
+			requestItem.ToppingIDs,
+		)
+		if err != nil {
+			return nil, nil, 0, fmt.Errorf("gagal mengambil harga produk item %d: %w", i+1, err)
+		}
+
+		if requestItem.Quantity < pricing.MinOrderQty {
+			return nil, nil, 0, fmt.Errorf(
+				"%w: produk %s membutuhkan minimal %d item",
+				ErrMinimumOrderQty,
+				pricing.ProductName,
+				pricing.MinOrderQty,
+			)
+		}
+
+		unitPrice := calculateUnitPrice(*pricing)
+
+		toppingPrices := make([]int64, 0, len(pricing.Toppings))
+		toppings := make([]model.OrderItemTopping, 0, len(pricing.Toppings))
+
+		for _, topping := range pricing.Toppings {
+			toppingPrices = append(toppingPrices, topping.ExtraPrice)
+			toppings = append(toppings, model.OrderItemTopping{
+				ToppingID:   topping.ID,
+				ToppingName: topping.Name,
+				ExtraPrice:  topping.ExtraPrice,
+			})
+		}
+
+		subtotal := CalculateItemSubtotal(OrderPriceInput{
+			Quantity:          requestItem.Quantity,
+			BasePrice:         pricing.BasePrice,
+			VariantAdjustment: pricing.VariantAdjustment,
+			ToppingPrices:     toppingPrices,
+		})
+
+		customSpec := requestItem.CustomSpec
+		if customSpec == nil {
+			customSpec = model.CustomSpec{}
+		}
+
+		var itemImageURL *string
+		if i == 0 && referenceImageURL != nil {
+			itemImageURL = referenceImageURL
+		}
+
+		prepared = append(prepared, preparedOrderItem{
+			item: model.OrderItem{
+				ProductID:         requestItem.ProductID,
+				VariantID:         requestItem.VariantID,
+				Quantity:          requestItem.Quantity,
+				UnitPrice:         unitPrice,
+				Subtotal:          subtotal,
+				CustomSpec:        customSpec,
+				ReferenceImageURL: itemImageURL,
+			},
+			toppings: toppings,
+		})
+
+		pricings[pricing.CategoryID] = *pricing
+		totalPrice += subtotal
+	}
+
+	return prepared, pricings, totalPrice, nil
+}
+
+func (s *OrderService) calculateEarliestPickup(
+	now time.Time,
+	pricings map[int64]model.ProductPricing,
+	loads map[int64]categoryLoad,
+) (time.Time, bool) {
+	var earliest time.Time
+	isBusy := false
+
+	for categoryID, pricing := range pricings {
+		load := loads[categoryID]
+
+		leadHours := CalculateCategoryLeadHours(LeadTimeInput{
+			BaseLeadTimeHours: pricing.BaseLeadTimeHours,
+			BusyThreshold:     pricing.BusyThreshold,
+			ExtraHoursPerStep: pricing.ExtraHoursPerStep,
+			MaxExtraHours:     pricing.MaxExtraHours,
+			ActiveOrderCount:  load.activeOrderCount,
+		})
+
+		categoryEarliest := CalculateEarliestPickup(now, leadHours)
+
+		if earliest.IsZero() || categoryEarliest.After(earliest) {
+			earliest = categoryEarliest
+		}
+
+		if pricing.BusyThreshold > 0 &&
+			load.activeOrderCount >= pricing.BusyThreshold {
+			isBusy = true
+		}
+	}
+
+	return earliest, isBusy
+}
+
+// Estimate menghitung estimasi harga dan waktu pengambilan pesanan.
+func (s *OrderService) Estimate(
+	ctx context.Context,
+	req model.EstimateRequest,
+) (*model.EstimateResponse, error) {
+	if req.PickupAt.IsZero() {
+		return nil, fmt.Errorf("%w: pickup_at wajib diisi", ErrInvalidOrderRequest)
+	}
+
+	if err := validateOrderItems(req.Items); err != nil {
+		return nil, err
+	}
+
+	_, pricings, totalPrice, err := s.prepareItems(
+		ctx,
+		s.repo,
+		req.Items,
+		nil,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	loads := make(map[int64]categoryLoad)
+
+	for categoryID, pricing := range pricings {
+		activeCount, err := s.repo.GetCategoryLoad(
+			ctx,
+			categoryID,
+			req.PickupAt,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("gagal mengambil beban produksi: %w", err)
+		}
+
+		loads[categoryID] = categoryLoad{
+			activeOrderCount: activeCount,
+			pricing:          pricing,
+		}
+	}
+
+	earliest, isBusy := s.calculateEarliestPickup(
+		s.now(),
+		pricings,
+		loads,
+	)
+
+	return &model.EstimateResponse{
+		TotalPrice:       totalPrice,
+		EarliestPickupAt: earliest,
+		IsBusy:           isBusy,
+	}, nil
+}
+
+func generateOrderCode(now time.Time) (string, error) {
+	randomBytes := make([]byte, 4)
+
+	if _, err := rand.Read(randomBytes); err != nil {
+		return "", fmt.Errorf("gagal membuat kode pesanan: %w", err)
+	}
+
+	return fmt.Sprintf(
+		"BO-%s-%s",
+		now.Format("20060102"),
+		strings.ToUpper(hex.EncodeToString(randomBytes)),
+	), nil
+}
+
+// Create membuat pesanan melalui transaksi database.
+func (s *OrderService) Create(
+	ctx context.Context,
+	req model.CreateOrderRequest,
+	userID *int64,
+	referenceImageURL *string,
+) (*model.Order, error) {
+	if err := validateCreateRequest(req); err != nil {
+		return nil, err
+	}
+
+	now := s.now()
+
+	orderCode, err := generateOrderCode(now)
+	if err != nil {
+		return nil, err
+	}
+
+	order := &model.Order{
+		OrderCode:     orderCode,
+		CustomerName:  strings.TrimSpace(req.CustomerName),
+		CustomerPhone: strings.TrimSpace(req.CustomerPhone),
+		PickupAt:      req.PickupAt,
+		Notes:         strings.TrimSpace(req.Notes),
+		Status:        "pending",
+		PaymentStatus: "unpaid",
+		CreatedAt:     now,
+		UpdatedAt:     now,
+		Version:       1,
+	}
+
+	if userID != nil {
+		id := *userID
+		order.UserID = &id
+		order.OrderChannel = "online"
+	} else {
+		order.OrderChannel = "walk_in"
+	}
+
+	err = s.txManager.WithTx(ctx, func(tx pgx.Tx) error {
+		txRepo := s.repo.WithTx(tx)
+
+		preparedItems, pricings, totalPrice, err := s.prepareItems(
+			ctx,
+			txRepo,
+			req.Items,
+			referenceImageURL,
+		)
+		if err != nil {
+			return err
+		}
+
+		categoryIDs := make([]int64, 0, len(pricings))
+		for categoryID := range pricings {
+			categoryIDs = append(categoryIDs, categoryID)
+		}
+
+		// Mengunci kategori secara berurutan untuk mengurangi risiko deadlock.
+		sort.Slice(categoryIDs, func(i, j int) bool {
+			return categoryIDs[i] < categoryIDs[j]
+		})
+
+		loads := make(map[int64]categoryLoad)
+
+		for _, categoryID := range categoryIDs {
+			activeCount, maxDailyOrders, err := txRepo.LockCategoryLoad(
+				ctx,
+				categoryID,
+				req.PickupAt,
+			)
+			if err != nil {
+				return fmt.Errorf("gagal mengunci beban produksi: %w", err)
+			}
+
+			if maxDailyOrders > 0 && activeCount >= maxDailyOrders {
+				return fmt.Errorf(
+					"%w: kategori %d",
+					ErrDailyCapacityReached,
+					categoryID,
+				)
+			}
+
+			loads[categoryID] = categoryLoad{
+				activeOrderCount: activeCount,
+				maxDailyOrders:   maxDailyOrders,
+				pricing:          pricings[categoryID],
+			}
+		}
+
+		earliest, _ := s.calculateEarliestPickup(
+			now,
+			pricings,
+			loads,
+		)
+
+		if req.PickupAt.Before(earliest) {
+			return fmt.Errorf(
+				"%w: waktu paling awal adalah %s",
+				ErrLeadTimeNotMet,
+				earliest.Format(time.RFC3339),
+			)
+		}
+
+		// Beban produksi bertambah satu kali untuk setiap kategori unik.
+		for _, categoryID := range categoryIDs {
+			if err := txRepo.IncrementCategoryLoad(
+				ctx,
+				categoryID,
+				req.PickupAt,
+			); err != nil {
+				return fmt.Errorf("gagal memperbarui beban produksi: %w", err)
+			}
+		}
+
+		order.TotalPrice = totalPrice
+		order.EarliestPickupSnapshot = earliest
+
+		items := make([]model.OrderItemWithToppings, 0, len(preparedItems))
+
+		for _, prepared := range preparedItems {
+			items = append(items, model.OrderItemWithToppings{
+				Item:     prepared.item,
+				Toppings: prepared.toppings,
+			})
+		}
+
+		if err := txRepo.Create(ctx, order, func() []model.OrderItemWithToppings {
+			return items
+		}()); err != nil {
+			return fmt.Errorf("gagal menyimpan pesanan: %w", err)
+		}
+
+		return nil
+	})
+
+	if err != nil {
+		return nil, err
+	}
+
+	return order, nil
+}
+
+func normalizePagination(cursor int64, limit int) (int64, int, error) {
+	if cursor < 0 {
+		return 0, 0, fmt.Errorf("%w: cursor tidak boleh negatif", ErrInvalidOrderRequest)
+	}
+
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 100 {
+		limit = 100
+	}
+
+	return cursor, limit, nil
+}
+
+// Mine mengambil riwayat pesanan milik pelanggan.
+func (s *OrderService) Mine(
+	ctx context.Context,
+	userID int64,
+	cursor int64,
+	limit int,
+) ([]model.OrderResponse, error) {
+	if userID <= 0 {
+		return nil, fmt.Errorf("%w: user ID tidak valid", ErrInvalidOrderRequest)
+	}
+
+	cursor, limit, err := normalizePagination(cursor, limit)
+	if err != nil {
+		return nil, err
+	}
+
+	return s.repo.GetMine(ctx, userID, cursor, limit)
+}
+
+// List mengambil daftar pesanan untuk staff atau admin.
+// Pemeriksaan hak akses tetap harus dilakukan melalui middleware.
+func (s *OrderService) List(
+	ctx context.Context,
+	status string,
+	pickupDate *time.Time,
+	cursor int64,
+	limit int,
+) ([]model.OrderResponse, error) {
+	cursor, limit, err := normalizePagination(cursor, limit)
+	if err != nil {
+		return nil, err
+	}
+
+	status = strings.TrimSpace(status)
+
+	if status != "" {
+		validStatuses := map[string]bool{
+			"pending":       true,
+			"confirmed":     true,
+			"in_production": true,
+			"ready":         true,
+			"completed":     true,
+			"cancelled":     true,
+			"rejected":      true,
+		}
+
+		if !validStatuses[status] {
+			return nil, fmt.Errorf("%w: status pesanan tidak dikenal", ErrInvalidOrderRequest)
+		}
+	}
+
+	return s.repo.List(ctx, status, pickupDate, cursor, limit)
+}
+
+func isValidStatusTransition(from, to string) bool {
+	transitions := map[string][]string{
+		"pending":       {"confirmed", "rejected"},
+		"confirmed":     {"in_production"},
+		"in_production": {"ready"},
+		"ready":         {"completed"},
+	}
+
+	for _, allowed := range transitions[from] {
+		if allowed == to {
+			return true
+		}
+	}
+
+	return false
+}
+
+// UpdateStatus mengubah status pesanan dengan optimistic locking.
+func (s *OrderService) UpdateStatus(
+	ctx context.Context,
+	orderID int64,
+	status string,
+	actorID int64,
+	note string,
+	expectedVersion int64,
+) error {
+	if orderID <= 0 || actorID <= 0 || expectedVersion <= 0 {
+		return fmt.Errorf("%w: ID atau version tidak valid", ErrInvalidOrderRequest)
+	}
+
+	status = strings.TrimSpace(status)
+
+	current, err := s.repo.GetByID(ctx, orderID)
+	if err != nil {
+		return err
+	}
+
+	if !isValidStatusTransition(current.Order.Status, status) {
+		return fmt.Errorf(
+			"%w: perubahan status dari %s ke %s tidak diperbolehkan",
+			ErrInvalidOrderRequest,
+			current.Order.Status,
+			status,
+		)
+	}
+
+	return s.repo.UpdateStatus(
+		ctx,
+		orderID,
+		status,
+		actorID,
+		strings.TrimSpace(note),
+		expectedVersion,
+	)
+}
+
+// ConfirmPayment mengonfirmasi pembayaran pesanan.
+func (s *OrderService) ConfirmPayment(
+	ctx context.Context,
+	orderID int64,
+	request model.ConfirmPaymentRequest,
+	actorID int64,
+) error {
+	if orderID <= 0 || actorID <= 0 {
+		return fmt.Errorf("%w: ID pesanan atau actor tidak valid", ErrInvalidOrderRequest)
+	}
+
+	request.PaymentStatus = strings.TrimSpace(request.PaymentStatus)
+	request.PaymentMethod = strings.TrimSpace(request.PaymentMethod)
+
+	if request.PaymentStatus != "dp_paid" && request.PaymentStatus != "paid" {
+		return fmt.Errorf("%w: status pembayaran harus dp_paid atau paid", ErrInvalidOrderRequest)
+	}
+
+	if request.PaymentMethod == "" || request.PaidAmount <= 0 {
+		return fmt.Errorf("%w: metode dan jumlah pembayaran wajib valid", ErrInvalidOrderRequest)
+	}
+
+	order, err := s.repo.GetByID(ctx, orderID)
+	if err != nil {
+		return err
+	}
+
+	if order.Order.Status == "cancelled" || order.Order.Status == "rejected" {
+		return fmt.Errorf("%w: pesanan sudah dibatalkan atau ditolak", ErrInvalidOrderRequest)
+	}
+
+	if request.PaymentStatus == "paid" && request.PaidAmount < order.Order.TotalPrice {
+		return fmt.Errorf("%w: pembayaran lunas kurang dari total pesanan", ErrInvalidOrderRequest)
+	}
+
+	if request.PaymentStatus == "dp_paid" && request.PaidAmount >= order.Order.TotalPrice {
+		return fmt.Errorf("%w: pembayaran DP harus kurang dari total pesanan", ErrInvalidOrderRequest)
+	}
+
+	return s.repo.ConfirmPayment(ctx, orderID, request, actorID)
+}
+
+// Cancel membatalkan pesanan milik pelanggan yang masih pending.
+func (s *OrderService) Cancel(
+	ctx context.Context,
+	orderID int64,
+	actorID int64,
+	note string,
+) error {
+	if orderID <= 0 || actorID <= 0 {
+		return fmt.Errorf("%w: ID pesanan atau pelanggan tidak valid", ErrInvalidOrderRequest)
+	}
+
+	order, err := s.repo.GetByID(ctx, orderID)
+	if err != nil {
+		return err
+	}
+
+	if order.Order.UserID == nil || *order.Order.UserID != actorID {
+		return fmt.Errorf("%w: pesanan bukan milik pelanggan ini", ErrInvalidOrderRequest)
+	}
+
+	if order.Order.Status != "pending" {
+		return fmt.Errorf("%w: hanya pesanan pending yang dapat dibatalkan", ErrInvalidOrderRequest)
+	}
+
+	return s.repo.Cancel(ctx, orderID, actorID, strings.TrimSpace(note))
+}

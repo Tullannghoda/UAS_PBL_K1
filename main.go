@@ -1,4 +1,3 @@
-
 package main
 
 import (
@@ -87,7 +86,7 @@ func run() error {
 		AppName: "BakeOrder API",
 	})
 
-	route.SetupRoutes(app, pgPool, mongoClient)
+	route.SetupRoutes(app, pgPool, mongoClient, cfg)
 
 	go func() {
 		<-ctx.Done()
