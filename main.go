@@ -1,4 +1,3 @@
-
 package main
 
 import (
@@ -102,14 +101,18 @@ func run() error {
 	tokenRepo := repository.NewRefreshTokenRepository(pgPool)
 	authSvc := service.NewAuthService(userRepo, tokenRepo, jwtMgr, cfg.JWTRefreshTTL)
 
+	catalogRepo := repository.NewCatalogRepository(pgPool)
+	catalogSvc := service.NewCatalogService(catalogRepo)
+
 	app := config.NewApp(cfg)
 
 	route.SetupRoutes(app, route.Dependencies{
-		PGPool:      pgPool,
-		MongoClient: mongoClient,
-		JWT:         jwtMgr,
-		Permissions: perms,
-		AuthService: authSvc,
+		PGPool:         pgPool,
+		MongoClient:    mongoClient,
+		JWT:            jwtMgr,
+		Permissions:    perms,
+		AuthService:    authSvc,
+		CatalogService: catalogSvc,
 	})
 
 	go func() {
