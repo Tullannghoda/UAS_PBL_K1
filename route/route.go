@@ -15,11 +15,12 @@ import (
 )
 
 type Dependencies struct {
-	PGPool      *pgxpool.Pool
-	MongoClient *mongo.Client
-	JWT         *helper.JWTManager
-	Permissions *service.PermissionSet
-	AuthService *service.AuthService
+	PGPool         *pgxpool.Pool
+	MongoClient    *mongo.Client
+	JWT            *helper.JWTManager
+	Permissions    *service.PermissionSet
+	AuthService    *service.AuthService
+	CatalogService *service.CatalogService
 }
 
 func SetupRoutes(app *fiber.App, deps Dependencies) {
@@ -62,5 +63,10 @@ func SetupRoutes(app *fiber.App, deps Dependencies) {
 		auth.Post("/register", deps.AuthService.Register)
 		auth.Post("/login", middleware.LoginRateLimiter(10, time.Minute), deps.AuthService.Login)
 		auth.Post("/refresh", deps.AuthService.Refresh)
+	}
+
+	if deps.CatalogService != nil {
+		api.Get("/categories", deps.CatalogService.Categories)
+		api.Get("/products", deps.CatalogService.Products)
 	}
 }
