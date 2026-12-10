@@ -21,6 +21,7 @@ type Dependencies struct {
 	Permissions    *service.PermissionSet
 	AuthService    *service.AuthService
 	CatalogService *service.CatalogService
+	ReviewService  *service.ReviewService
 }
 
 func SetupRoutes(app *fiber.App, deps Dependencies) {
@@ -68,5 +69,15 @@ func SetupRoutes(app *fiber.App, deps Dependencies) {
 	if deps.CatalogService != nil {
 		api.Get("/categories", deps.CatalogService.Categories)
 		api.Get("/products", deps.CatalogService.Products)
+	}
+
+	if deps.ReviewService != nil {
+		api.Get("/products/:id/reviews", deps.ReviewService.List)
+		api.Post("/products/:id/reviews",
+			middleware.RequireAuth(deps.JWT),
+			middleware.RequirePermission(deps.Permissions, "review:create"),
+			middleware.RequireJSON(),
+			deps.ReviewService.Create,
+		)
 	}
 }
