@@ -20,8 +20,9 @@ type Dependencies struct {
 	JWT            *helper.JWTManager
 	Permissions    *service.PermissionSet
 	AuthService    *service.AuthService
-	CatalogService *service.CatalogService
-	ReviewService  *service.ReviewService
+	CatalogService      *service.CatalogService
+	ReviewService       *service.ReviewService
+	NotificationService *service.NotificationService
 }
 
 func SetupRoutes(app *fiber.App, deps Dependencies) {
@@ -78,6 +79,13 @@ func SetupRoutes(app *fiber.App, deps Dependencies) {
 			middleware.RequirePermission(deps.Permissions, "review:create"),
 			middleware.RequireJSON(),
 			deps.ReviewService.Create,
+		)
+	}
+
+	if deps.NotificationService != nil {
+		api.Get("/notifications/mine",
+			middleware.RequireAuth(deps.JWT),
+			deps.NotificationService.Mine,
 		)
 	}
 }

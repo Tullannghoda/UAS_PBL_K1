@@ -48,16 +48,6 @@ func run() error {
 
 	logger.Info("Memulai aplikasi BakeOrder", "role", cfg.AppRole)
 
-	if cfg.AppRole == "worker" {
-		logger.Warn("Worker belum diaktifkan; implementasi worker akan ditambahkan pada tahap berikutnya")
-		return nil
-	}
-
-	jwtMgr, err := helper.NewJWTManager(cfg.JWTSecret, cfg.JWTAccessTTL)
-	if err != nil {
-		return err
-	}
-
 	ctx, stop := signal.NotifyContext(
 		context.Background(),
 		os.Interrupt,
@@ -73,6 +63,22 @@ func run() error {
 		return err
 	}
 	defer pgPool.Close()
+
+	if cfg.AppRole == "worker" {
+		stopWorker := startWorker(ctx, cfg, logger, pgPool)
+		if stopWorker == nil {
+			return fiber.NewError(fiber.StatusInternalServerError, "gagal menyalakan worker")
+		}
+		defer stopWorker()
+
+		<-ctx.Done()
+		return nil
+	}
+
+	jwtMgr, err := helper.NewJWTManager(cfg.JWTSecret, cfg.JWTAccessTTL)
+	if err != nil {
+		return err
+	}
 
 	mongoClient, err := database.NewMongoClient(dbCtx, cfg)
 	if err != nil {
@@ -110,16 +116,26 @@ func run() error {
 	}
 	reviewSvc := service.NewReviewService(reviewRepo, catalogRepo)
 
+	notifRepo := repository.NewNotificationRepository(pgPool)
+	notifSvc := service.NewNotificationService(notifRepo)
+
+	if cfg.AppRole == "all" {
+		if stopWorker := startWorker(ctx, cfg, logger, pgPool); stopWorker != nil {
+			defer stopWorker()
+		}
+	}
+
 	app := config.NewApp(cfg)
 
 	route.SetupRoutes(app, route.Dependencies{
-		PGPool:         pgPool,
-		MongoClient:    mongoClient,
-		JWT:            jwtMgr,
-		Permissions:    perms,
-		AuthService:    authSvc,
-		CatalogService: catalogSvc,
-		ReviewService:  reviewSvc,
+		PGPool:              pgPool,
+		MongoClient:         mongoClient,
+		JWT:                 jwtMgr,
+		Permissions:         perms,
+		AuthService:         authSvc,
+		CatalogService:      catalogSvc,
+		ReviewService:       reviewSvc,
+		NotificationService: notifSvc,
 	})
 
 	go func() {
