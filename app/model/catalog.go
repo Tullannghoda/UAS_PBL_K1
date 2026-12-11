@@ -49,3 +49,21 @@ type ProductFilter struct {
 	CursorID   int64
 	Limit      int
 }
+
+type ProductReview struct {
+	ID        string    `json:"id"`
+	ProductID int64     `json:"product_id"`
+	UserID    int64     `json:"user_id"`
+	Username  string    `json:"username"`
+	Rating    int       `json:"rating"`
+	Comment   string    `json:"comment"`
+	Tags      []string  `json:"tags"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+type CreateReviewRequest struct {
+	Rating  int      `json:"rating"  validate:"required,min=1,max=5"`
+	Comment string   `json:"comment" validate:"required,max=1000"`
+	Tags    []string `json:"tags"    validate:"omitempty,max=5"`
+}

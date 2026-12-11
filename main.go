@@ -104,6 +104,12 @@ func run() error {
 	catalogRepo := repository.NewCatalogRepository(pgPool)
 	catalogSvc := service.NewCatalogService(catalogRepo)
 
+	reviewRepo := repository.NewReviewRepository(mongoClient.Database(cfg.MongoDatabase))
+	if err := reviewRepo.EnsureIndexes(dbCtx); err != nil {
+		return err
+	}
+	reviewSvc := service.NewReviewService(reviewRepo, catalogRepo)
+
 	app := config.NewApp(cfg)
 
 	route.SetupRoutes(app, route.Dependencies{
@@ -113,6 +119,7 @@ func run() error {
 		Permissions:    perms,
 		AuthService:    authSvc,
 		CatalogService: catalogSvc,
+		ReviewService:  reviewSvc,
 	})
 
 	go func() {

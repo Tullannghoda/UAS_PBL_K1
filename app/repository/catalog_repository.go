@@ -13,6 +13,7 @@ import (
 type CatalogRepository interface {
 	ListCategories(ctx context.Context) ([]model.Category, error)
 	ListProducts(ctx context.Context, filter model.ProductFilter) ([]model.Product, bool, error)
+	ProductExists(ctx context.Context, id int64) (bool, error)
 }
 
 type catalogPostgresRepository struct {
@@ -196,4 +197,15 @@ func (r *catalogPostgresRepository) attachToppings(ctx context.Context, ids []in
 		return fmt.Errorf("list product toppings: %w", err)
 	}
 	return nil
+}
+
+func (r *catalogPostgresRepository) ProductExists(ctx context.Context, id int64) (bool, error) {
+	var exists bool
+	err := r.pool.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM products WHERE id = $1 AND is_active = TRUE)`, id,
+	).Scan(&exists)
+	if err != nil {
+		return false, fmt.Errorf("check product exists: %w", err)
+	}
+	return exists, nil
 }
