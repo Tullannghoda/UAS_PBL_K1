@@ -31,6 +31,13 @@ type Config struct {
 	RedisPassword string
 	RedisDB       int
 
+	WorkerConcurrency int
+	RelayIntervalMS   int
+	RelayBatch        int
+	MailerDelayMS     int
+	MailerFailEvery   int
+	MailLogFile       string
+
 	JWTSecret     string
 	JWTAccessTTL  time.Duration
 	JWTRefreshTTL time.Duration
@@ -61,6 +68,7 @@ func LoadConfig() (*Config, error) {
 		MongoDatabase: getEnv("MONGO_DATABASE", "bakeorder"),
 		RedisAddr:     getEnv("REDIS_ADDR", "localhost:6379"),
 		RedisPassword: getEnv("REDIS_PASSWORD", ""),
+		MailLogFile:   getEnv("MAIL_LOG_FILE", "logs/mail.log"),
 		JWTSecret:     getEnv("JWT_SECRET", ""),
 		LogLevel:      getEnv("LOG_LEVEL", "debug"),
 		LogFile:       getEnv("LOG_FILE", "logs/app.log"),
@@ -75,6 +83,31 @@ func LoadConfig() (*Config, error) {
 	}
 
 	cfg.RedisDB, err = getInt("REDIS_DB", 0)
+	if err != nil {
+		return nil, err
+	}
+
+	cfg.WorkerConcurrency, err = getInt("WORKER_CONCURRENCY", 5)
+	if err != nil {
+		return nil, err
+	}
+
+	cfg.RelayIntervalMS, err = getInt("RELAY_INTERVAL_MS", 1000)
+	if err != nil {
+		return nil, err
+	}
+
+	cfg.RelayBatch, err = getInt("RELAY_BATCH", 100)
+	if err != nil {
+		return nil, err
+	}
+
+	cfg.MailerDelayMS, err = getInt("MAILER_DELAY_MS", 50)
+	if err != nil {
+		return nil, err
+	}
+
+	cfg.MailerFailEvery, err = getInt("MAILER_FAIL_EVERY", 0)
 	if err != nil {
 		return nil, err
 	}
