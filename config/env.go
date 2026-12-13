@@ -1,4 +1,3 @@
-
 package config
 
 import (
@@ -45,8 +44,9 @@ type Config struct {
 	LogLevel string
 	LogFile  string
 
-	UploadDir        string
-	MaxUploadSizeMB  int64
+	UploadDir       string
+	MaxUploadSizeMB int64
+	SwaggerEnabled  bool
 }
 
 func LoadConfig() (*Config, error) {
@@ -55,16 +55,16 @@ func LoadConfig() (*Config, error) {
 	_ = godotenv.Load()
 
 	cfg := &Config{
-		AppPort:     getEnv("APP_PORT", "3000"),
-		AppEnv:      getEnv("APP_ENV", "development"),
-		AppRole:     getEnv("APP_ROLE", "all"),
-		DBHost:      getEnv("DB_HOST", "localhost"),
-		DBPort:      getEnv("DB_PORT", "5432"),
-		DBUser:      getEnv("DB_USER", "postgres"),
-		DBPassword:  getEnv("DB_PASSWORD", ""),
-		DBName:      getEnv("DB_NAME", "bakeorder"),
-		DBSSLMode:   getEnv("DB_SSLMODE", "disable"),
-		MongoURI:    getEnv("MONGO_URI", "mongodb://localhost:27017"),
+		AppPort:       getEnv("APP_PORT", "3000"),
+		AppEnv:        getEnv("APP_ENV", "development"),
+		AppRole:       getEnv("APP_ROLE", "all"),
+		DBHost:        getEnv("DB_HOST", "localhost"),
+		DBPort:        getEnv("DB_PORT", "5432"),
+		DBUser:        getEnv("DB_USER", "postgres"),
+		DBPassword:    getEnv("DB_PASSWORD", ""),
+		DBName:        getEnv("DB_NAME", "bakeorder"),
+		DBSSLMode:     getEnv("DB_SSLMODE", "disable"),
+		MongoURI:      getEnv("MONGO_URI", "mongodb://localhost:27017"),
 		MongoDatabase: getEnv("MONGO_DATABASE", "bakeorder"),
 		RedisAddr:     getEnv("REDIS_ADDR", "localhost:6379"),
 		RedisPassword: getEnv("REDIS_PASSWORD", ""),
@@ -115,6 +115,11 @@ func LoadConfig() (*Config, error) {
 	cfg.MaxUploadSizeMB, err = getInt64("MAX_UPLOAD_SIZE_MB", 5)
 	if err != nil {
 		return nil, err
+	}
+
+	cfg.SwaggerEnabled, err = strconv.ParseBool(getEnv("SWAGGER_ENABLED", "false"))
+	if err != nil {
+		return nil, fmt.Errorf("SWAGGER_ENABLED harus true atau false: %w", err)
 	}
 
 	cfg.JWTAccessTTL, err = time.ParseDuration(getEnv("JWT_ACCESS_TTL", "15m"))

@@ -30,6 +30,22 @@ func NewReviewService(reviews repository.ReviewRepository, catalog repository.Ca
 	return &ReviewService{reviews: reviews, catalog: catalog}
 }
 
+// Create godoc
+// @Summary      Tulis ulasan produk
+// @Description  Satu pelanggan maksimal satu ulasan per produk. Butuh permission review:create.
+// @Tags         Ulasan
+// @Accept       json
+// @Produce      json
+// @Security     BearerAuth
+// @Param        id    path      int                        true  "ID produk"
+// @Param        body  body      model.CreateReviewRequest  true  "Isi ulasan"
+// @Success      201   {object}  model.WebResponse{data=model.ProductReview}
+// @Failure      401   {object}  model.ErrorResponse
+// @Failure      403   {object}  model.ErrorResponse
+// @Failure      404   {object}  model.ErrorResponse
+// @Failure      409   {object}  model.ErrorResponse
+// @Failure      422   {object}  model.ErrorResponse
+// @Router       /products/{id}/reviews [post]
 func (s *ReviewService) Create(c *fiber.Ctx) error {
 	productID, err := helper.ParseIDParam(c, "id")
 	if err != nil {
@@ -82,6 +98,18 @@ func (s *ReviewService) Create(c *fiber.Ctx) error {
 	return helper.Created(c, fmt.Sprintf("/api/v1/products/%d/reviews", productID), created)
 }
 
+// List godoc
+// @Summary      Daftar ulasan produk
+// @Description  Ulasan terbaru lebih dulu, dengan cursor pagination. Publik.
+// @Tags         Ulasan
+// @Produce      json
+// @Param        id      path      int     true   "ID produk"
+// @Param        cursor  query     string  false  "Cursor halaman berikutnya"
+// @Param        limit   query     int     false  "Jumlah data (default 20, maks 100)"
+// @Success      200     {object}  model.CursorResponse{data=[]model.ProductReview}
+// @Failure      400     {object}  model.ErrorResponse
+// @Failure      404     {object}  model.ErrorResponse
+// @Router       /products/{id}/reviews [get]
 func (s *ReviewService) List(c *fiber.Ctx) error {
 	productID, err := helper.ParseIDParam(c, "id")
 	if err != nil {

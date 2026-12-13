@@ -19,6 +19,15 @@ import (
 	"github.com/gofiber/fiber/v2"
 )
 
+// @title        BakeOrder API
+// @version      1.0
+// @description  Backend REST API toko kue made-to-order (pre-order) dengan Smart Dynamic Lead Time.
+// @BasePath     /api/v1
+
+// @securityDefinitions.apikey  BearerAuth
+// @in                          header
+// @name                        Authorization
+// @description                 Isi dengan: Bearer <access_token>
 func main() {
 	if err := run(); err != nil {
 		slog.Error("Aplikasi gagal dijalankan", "error", err)
@@ -136,6 +145,7 @@ func run() error {
 		CatalogService:      catalogSvc,
 		ReviewService:       reviewSvc,
 		NotificationService: notifSvc,
+		SwaggerEnabled:      cfg.SwaggerEnabled,
 	})
 
 	go func() {

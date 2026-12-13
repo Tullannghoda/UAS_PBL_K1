@@ -21,6 +21,13 @@ func NewCatalogService(repo repository.CatalogRepository) *CatalogService {
 	return &CatalogService{repo: repo}
 }
 
+// Categories godoc
+// @Summary      Daftar kategori kue
+// @Description  Kategori beserta parameter Smart Dynamic Lead Time. Publik.
+// @Tags         Katalog
+// @Produce      json
+// @Success      200  {object}  model.WebResponse{data=[]model.Category}
+// @Router       /categories [get]
 func (s *CatalogService) Categories(c *fiber.Ctx) error {
 	categories, err := s.repo.ListCategories(c.UserContext())
 	if err != nil {
@@ -29,6 +36,18 @@ func (s *CatalogService) Categories(c *fiber.Ctx) error {
 	return helper.Success(c, categories)
 }
 
+// Products godoc
+// @Summary      Daftar produk kue
+// @Description  Produk beserta varian dan topping, dengan filter dan cursor pagination. Publik.
+// @Tags         Katalog
+// @Produce      json
+// @Param        category_id  query     int     false  "Filter kategori"
+// @Param        search       query     string  false  "Cari nama produk"
+// @Param        cursor       query     string  false  "Cursor halaman berikutnya"
+// @Param        limit        query     int     false  "Jumlah data (default 20, maks 100)"
+// @Success      200          {object}  model.CursorResponse{data=[]model.Product}
+// @Failure      400          {object}  model.ErrorResponse
+// @Router       /products [get]
 func (s *CatalogService) Products(c *fiber.Ctx) error {
 	cursorID, limit, err := helper.ParseCursorQuery(c)
 	if err != nil {
