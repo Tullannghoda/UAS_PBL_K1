@@ -1,0 +1,580 @@
+basePath: /api/v1
+definitions:
+  model.Category:
+    properties:
+      allows_custom_design:
+        type: boolean
+      allows_reference_image:
+        type: boolean
+      base_lead_time_hours:
+        type: integer
+      busy_threshold:
+        type: integer
+      created_at:
+        type: string
+      description:
+        type: string
+      extra_hours_per_step:
+        type: integer
+      id:
+        type: integer
+      max_extra_hours:
+        type: integer
+      name:
+        type: string
+      slug:
+        type: string
+    type: object
+  model.CreateReviewRequest:
+    properties:
+      comment:
+        maxLength: 1000
+        type: string
+      rating:
+        maximum: 5
+        minimum: 1
+        type: integer
+      tags:
+        items:
+          type: string
+        maxItems: 5
+        type: array
+    required:
+    - comment
+    - rating
+    type: object
+  model.CursorMeta:
+    properties:
+      has_more:
+        type: boolean
+      limit:
+        type: integer
+      next_cursor:
+        type: string
+    type: object
+  model.CursorResponse:
+    properties:
+      data: {}
+      meta:
+        $ref: '#/definitions/model.CursorMeta'
+      success:
+        type: boolean
+    type: object
+  model.ErrorResponse:
+    properties:
+      code:
+        type: string
+      details: {}
+      message:
+        type: string
+      success:
+        type: boolean
+    type: object
+  model.LoginRequest:
+    properties:
+      password:
+        maxLength: 72
+        minLength: 1
+        type: string
+      username:
+        maxLength: 150
+        minLength: 3
+        type: string
+    required:
+    - password
+    - username
+    type: object
+  model.Notification:
+    properties:
+      body:
+        type: string
+      channel:
+        type: string
+      id:
+        type: integer
+      outbox_id:
+        type: integer
+      sent_at:
+        type: string
+      subject:
+        type: string
+      user_id:
+        type: integer
+    type: object
+  model.Product:
+    properties:
+      base_price:
+        type: integer
+      category_id:
+        type: integer
+      created_at:
+        type: string
+      description:
+        type: string
+      id:
+        type: integer
+      min_order_qty:
+        type: integer
+      name:
+        type: string
+      toppings:
+        items:
+          $ref: '#/definitions/model.Topping'
+        type: array
+      unit_type:
+        type: string
+      variants:
+        items:
+          $ref: '#/definitions/model.ProductVariant'
+        type: array
+    type: object
+  model.ProductReview:
+    properties:
+      comment:
+        type: string
+      created_at:
+        type: string
+      id:
+        type: string
+      product_id:
+        type: integer
+      rating:
+        type: integer
+      tags:
+        items:
+          type: string
+        type: array
+      updated_at:
+        type: string
+      user_id:
+        type: integer
+      username:
+        type: string
+    type: object
+  model.ProductVariant:
+    properties:
+      id:
+        type: integer
+      name:
+        type: string
+      price_adjustment:
+        type: integer
+      variant_type:
+        type: string
+    type: object
+  model.RefreshRequest:
+    properties:
+      refresh_token:
+        minLength: 10
+        type: string
+    required:
+    - refresh_token
+    type: object
+  model.RegisterRequest:
+    properties:
+      email:
+        maxLength: 150
+        type: string
+      name:
+        maxLength: 150
+        minLength: 2
+        type: string
+      password:
+        maxLength: 72
+        minLength: 8
+        type: string
+      phone:
+        maxLength: 30
+        minLength: 8
+        type: string
+      username:
+        maxLength: 50
+        minLength: 3
+        type: string
+    required:
+    - email
+    - name
+    - password
+    - phone
+    - username
+    type: object
+  model.TokenPair:
+    properties:
+      access_token:
+        type: string
+      expires_in:
+        type: integer
+      refresh_token:
+        type: string
+      token_type:
+        type: string
+      user:
+        $ref: '#/definitions/model.UserResponse'
+    type: object
+  model.Topping:
+    properties:
+      extra_price:
+        type: integer
+      id:
+        type: integer
+      name:
+        type: string
+    type: object
+  model.UserResponse:
+    properties:
+      created_at:
+        type: string
+      email:
+        type: string
+      id:
+        type: integer
+      is_active:
+        type: boolean
+      name:
+        type: string
+      phone:
+        type: string
+      role:
+        type: string
+      username:
+        type: string
+    type: object
+  model.WebResponse:
+    properties:
+      data: {}
+      message:
+        type: string
+      success:
+        type: boolean
+    type: object
+info:
+  contact: {}
+  description: Backend REST API toko kue made-to-order (pre-order) dengan Smart Dynamic
+    Lead Time.
+  title: BakeOrder API
+  version: "1.0"
+paths:
+  /auth/login:
+    post:
+      consumes:
+      - application/json
+      description: Mengembalikan access token dan refresh token. Dibatasi 10 percobaan
+        per menit per IP.
+      parameters:
+      - description: Kredensial
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/model.LoginRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/model.WebResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/model.TokenPair'
+              type: object
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/model.ErrorResponse'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/model.ErrorResponse'
+        "429":
+          description: Too Many Requests
+          schema:
+            $ref: '#/definitions/model.ErrorResponse'
+      summary: Login
+      tags:
+      - Auth
+  /auth/refresh:
+    post:
+      consumes:
+      - application/json
+      description: Menukar refresh token dengan pasangan token baru (rotasi).
+      parameters:
+      - description: Refresh token
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/model.RefreshRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/model.WebResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/model.TokenPair'
+              type: object
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/model.ErrorResponse'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/model.ErrorResponse'
+      summary: Perbarui token
+      tags:
+      - Auth
+  /auth/register:
+    post:
+      consumes:
+      - application/json
+      description: Membuat akun baru dengan role customer.
+      parameters:
+      - description: Data registrasi
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/model.RegisterRequest'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created
+          schema:
+            allOf:
+            - $ref: '#/definitions/model.WebResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/model.UserResponse'
+              type: object
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/model.ErrorResponse'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/model.ErrorResponse'
+      summary: Registrasi pelanggan
+      tags:
+      - Auth
+  /categories:
+    get:
+      description: Kategori beserta parameter Smart Dynamic Lead Time. Publik.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/model.WebResponse'
+            - properties:
+                data:
+                  items:
+                    $ref: '#/definitions/model.Category'
+                  type: array
+              type: object
+      summary: Daftar kategori kue
+      tags:
+      - Katalog
+  /health:
+    get:
+      description: Ping PostgreSQL dan MongoDB. Mengembalikan 503 jika salah satunya
+        terputus.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/model.WebResponse'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/model.WebResponse'
+      summary: Health check
+      tags:
+      - Sistem
+  /notifications/mine:
+    get:
+      description: Daftar notifikasi status pesanan milik pengguna yang sedang login.
+      parameters:
+      - description: Jumlah data (default 20, maks 100)
+        in: query
+        name: limit
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/model.WebResponse'
+            - properties:
+                data:
+                  items:
+                    $ref: '#/definitions/model.Notification'
+                  type: array
+              type: object
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/model.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Notifikasi milik saya
+      tags:
+      - Notifikasi
+  /products:
+    get:
+      description: Produk beserta varian dan topping, dengan filter dan cursor pagination.
+        Publik.
+      parameters:
+      - description: Filter kategori
+        in: query
+        name: category_id
+        type: integer
+      - description: Cari nama produk
+        in: query
+        name: search
+        type: string
+      - description: Cursor halaman berikutnya
+        in: query
+        name: cursor
+        type: string
+      - description: Jumlah data (default 20, maks 100)
+        in: query
+        name: limit
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/model.CursorResponse'
+            - properties:
+                data:
+                  items:
+                    $ref: '#/definitions/model.Product'
+                  type: array
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/model.ErrorResponse'
+      summary: Daftar produk kue
+      tags:
+      - Katalog
+  /products/{id}/reviews:
+    get:
+      description: Ulasan terbaru lebih dulu, dengan cursor pagination. Publik.
+      parameters:
+      - description: ID produk
+        in: path
+        name: id
+        required: true
+        type: integer
+      - description: Cursor halaman berikutnya
+        in: query
+        name: cursor
+        type: string
+      - description: Jumlah data (default 20, maks 100)
+        in: query
+        name: limit
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/model.CursorResponse'
+            - properties:
+                data:
+                  items:
+                    $ref: '#/definitions/model.ProductReview'
+                  type: array
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/model.ErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/model.ErrorResponse'
+      summary: Daftar ulasan produk
+      tags:
+      - Ulasan
+    post:
+      consumes:
+      - application/json
+      description: Satu pelanggan maksimal satu ulasan per produk. Butuh permission
+        review:create.
+      parameters:
+      - description: ID produk
+        in: path
+        name: id
+        required: true
+        type: integer
+      - description: Isi ulasan
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/model.CreateReviewRequest'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created
+          schema:
+            allOf:
+            - $ref: '#/definitions/model.WebResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/model.ProductReview'
+              type: object
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/model.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/model.ErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/model.ErrorResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/model.ErrorResponse'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/model.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Tulis ulasan produk
+      tags:
+      - Ulasan
+securityDefinitions:
+  BearerAuth:
+    description: 'Isi dengan: Bearer <access_token>'
+    in: header
+    name: Authorization
+    type: apiKey
+swagger: "2.0"
