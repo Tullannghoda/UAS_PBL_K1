@@ -9,26 +9,36 @@ import (
 	"bakeorder/helper"
 	"bakeorder/middleware"
 
+	_ "bakeorder/docs"
+
 	"github.com/gofiber/fiber/v2"
+	fiberSwagger "github.com/gofiber/swagger"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 )
 
 type Dependencies struct {
-	PGPool         *pgxpool.Pool
-	MongoClient    *mongo.Client
-	JWT            *helper.JWTManager
-	Permissions    *service.PermissionSet
-	AuthService    *service.AuthService
+	PGPool              *pgxpool.Pool
+	MongoClient         *mongo.Client
+	JWT                 *helper.JWTManager
+	Permissions         *service.PermissionSet
+	AuthService         *service.AuthService
 	CatalogService      *service.CatalogService
 	ReviewService       *service.ReviewService
 	NotificationService *service.NotificationService
+	SwaggerEnabled      bool
 }
 
-func SetupRoutes(app *fiber.App, deps Dependencies) {
-	api := app.Group("/api/v1")
-
-	api.Get("/health", func(c *fiber.Ctx) error {
+// healthCheck godoc
+// @Summary      Health check
+// @Description  Ping PostgreSQL dan MongoDB. Mengembalikan 503 jika salah satunya terputus.
+// @Tags         Sistem
+// @Produce      json
+// @Success      200  {object}  model.WebResponse
+// @Failure      503  {object}  model.WebResponse
+// @Router       /health [get]
+func healthCheck(deps Dependencies) fiber.Handler {
+	return func(c *fiber.Ctx) error {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 
@@ -58,7 +68,17 @@ func SetupRoutes(app *fiber.App, deps Dependencies) {
 			Message: "BakeOrder API health check",
 			Data:    data,
 		})
-	})
+	}
+}
+
+func SetupRoutes(app *fiber.App, deps Dependencies) {
+	if deps.SwaggerEnabled {
+		app.Get("/swagger/*", fiberSwagger.HandlerDefault)
+	}
+
+	api := app.Group("/api/v1")
+
+	api.Get("/health", healthCheck(deps))
 
 	if deps.AuthService != nil {
 		auth := api.Group("/auth", middleware.RequireJSON())
