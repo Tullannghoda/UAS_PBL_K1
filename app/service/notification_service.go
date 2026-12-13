@@ -15,6 +15,16 @@ func NewNotificationService(notifications repository.NotificationRepository) *No
 	return &NotificationService{notifications: notifications}
 }
 
+// Mine godoc
+// @Summary      Notifikasi milik saya
+// @Description  Daftar notifikasi status pesanan milik pengguna yang sedang login.
+// @Tags         Notifikasi
+// @Produce      json
+// @Security     BearerAuth
+// @Param        limit  query     int  false  "Jumlah data (default 20, maks 100)"
+// @Success      200    {object}  model.WebResponse{data=[]model.Notification}
+// @Failure      401    {object}  model.ErrorResponse
+// @Router       /notifications/mine [get]
 func (s *NotificationService) Mine(c *fiber.Ctx) error {
 	userID, ok := helper.GetUserID(c)
 	if !ok {

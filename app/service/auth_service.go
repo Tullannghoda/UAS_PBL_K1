@@ -37,6 +37,17 @@ func NewAuthService(
 	}
 }
 
+// Register godoc
+// @Summary      Registrasi pelanggan
+// @Description  Membuat akun baru dengan role customer.
+// @Tags         Auth
+// @Accept       json
+// @Produce      json
+// @Param        body  body      model.RegisterRequest  true  "Data registrasi"
+// @Success      201   {object}  model.WebResponse{data=model.UserResponse}
+// @Failure      409   {object}  model.ErrorResponse
+// @Failure      422   {object}  model.ErrorResponse
+// @Router       /auth/register [post]
 func (s *AuthService) Register(c *fiber.Ctx) error {
 	var req model.RegisterRequest
 	if err := helper.ParseBody(c, &req); err != nil {
@@ -73,6 +84,18 @@ func (s *AuthService) Register(c *fiber.Ctx) error {
 	return helper.Created(c, location, created.ToUserResponse())
 }
 
+// Login godoc
+// @Summary      Login
+// @Description  Mengembalikan access token dan refresh token. Dibatasi 10 percobaan per menit per IP.
+// @Tags         Auth
+// @Accept       json
+// @Produce      json
+// @Param        body  body      model.LoginRequest  true  "Kredensial"
+// @Success      200   {object}  model.WebResponse{data=model.TokenPair}
+// @Failure      401   {object}  model.ErrorResponse
+// @Failure      422   {object}  model.ErrorResponse
+// @Failure      429   {object}  model.ErrorResponse
+// @Router       /auth/login [post]
 func (s *AuthService) Login(c *fiber.Ctx) error {
 	var req model.LoginRequest
 	if err := helper.ParseBody(c, &req); err != nil {
@@ -99,6 +122,17 @@ func (s *AuthService) Login(c *fiber.Ctx) error {
 	return helper.Success(c, pair, "login berhasil")
 }
 
+// Refresh godoc
+// @Summary      Perbarui token
+// @Description  Menukar refresh token dengan pasangan token baru (rotasi).
+// @Tags         Auth
+// @Accept       json
+// @Produce      json
+// @Param        body  body      model.RefreshRequest  true  "Refresh token"
+// @Success      200   {object}  model.WebResponse{data=model.TokenPair}
+// @Failure      401   {object}  model.ErrorResponse
+// @Failure      422   {object}  model.ErrorResponse
+// @Router       /auth/refresh [post]
 func (s *AuthService) Refresh(c *fiber.Ctx) error {
 	var req model.RefreshRequest
 	if err := helper.ParseBody(c, &req); err != nil {
