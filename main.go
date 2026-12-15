@@ -9,13 +9,25 @@ import (
 	"syscall"
 	"time"
 
+	"bakeorder/app/repository"
+	"bakeorder/app/service"
 	"bakeorder/config"
 	"bakeorder/database"
+	"bakeorder/helper"
 	"bakeorder/route"
 
 	"github.com/gofiber/fiber/v2"
 )
 
+// @title        BakeOrder API
+// @version      1.0
+// @description  Backend REST API toko kue made-to-order (pre-order) dengan Smart Dynamic Lead Time.
+// @BasePath     /api/v1
+
+// @securityDefinitions.apikey  BearerAuth
+// @in                          header
+// @name                        Authorization
+// @description                 Isi dengan: Bearer <access_token>
 func main() {
 	if err := run(); err != nil {
 		slog.Error("Aplikasi gagal dijalankan", "error", err)
@@ -45,11 +57,6 @@ func run() error {
 
 	logger.Info("Memulai aplikasi BakeOrder", "role", cfg.AppRole)
 
-	if cfg.AppRole == "worker" {
-		logger.Warn("Worker belum diaktifkan; implementasi worker akan ditambahkan pada tahap berikutnya")
-		return nil
-	}
-
 	ctx, stop := signal.NotifyContext(
 		context.Background(),
 		os.Interrupt,
@@ -65,6 +72,22 @@ func run() error {
 		return err
 	}
 	defer pgPool.Close()
+
+	if cfg.AppRole == "worker" {
+		stopWorker := startWorker(ctx, cfg, logger, pgPool)
+		if stopWorker == nil {
+			return fiber.NewError(fiber.StatusInternalServerError, "gagal menyalakan worker")
+		}
+		defer stopWorker()
+
+		<-ctx.Done()
+		return nil
+	}
+
+	jwtMgr, err := helper.NewJWTManager(cfg.JWTSecret, cfg.JWTAccessTTL)
+	if err != nil {
+		return err
+	}
 
 	mongoClient, err := database.NewMongoClient(dbCtx, cfg)
 	if err != nil {
@@ -82,11 +105,56 @@ func run() error {
 		}
 	}()
 
-	app := fiber.New(fiber.Config{
-		AppName: "BakeOrder API",
-	})
+	roleRepo := repository.NewRoleRepository(pgPool)
+	grants, err := roleRepo.LoadPermissions(dbCtx)
+	if err != nil {
+		return err
+	}
+	perms := service.NewPermissionSet(grants)
 
-	route.SetupRoutes(app, pgPool, mongoClient, cfg)
+userRepo := repository.NewUserRepository(pgPool)
+tokenRepo := repository.NewRefreshTokenRepository(pgPool)
+authSvc := service.NewAuthService(userRepo, tokenRepo, jwtMgr, cfg.JWTRefreshTTL)
+
+catalogRepo := repository.NewCatalogRepository(pgPool)
+catalogSvc := service.NewCatalogService(catalogRepo)
+
+reviewRepo := repository.NewReviewRepository(mongoClient.Database(cfg.MongoDatabase))
+if err := reviewRepo.EnsureIndexes(dbCtx); err != nil {
+    return err
+}
+reviewSvc := service.NewReviewService(reviewRepo, catalogRepo)
+
+notifRepo := repository.NewNotificationRepository(pgPool)
+notifSvc := service.NewNotificationService(notifRepo)
+
+// Inisialisasi Order
+orderRepo := repository.NewPostgresOrderRepository(pgPool)
+txManager := repository.NewTxManager(pgPool)
+orderSvc := service.NewOrderService(orderRepo, txManager)
+
+if cfg.AppRole == "all" {
+    if stopWorker := startWorker(ctx, cfg, logger, pgPool); stopWorker != nil {
+        defer stopWorker()
+    }
+}
+
+app := config.NewApp(cfg)
+
+route.SetupRoutes(app, route.Dependencies{
+    PGPool:            pgPool,
+    MongoClient:       mongoClient,
+    JWT:               jwtMgr,
+    Permissions:       perms,
+    AuthService:       authSvc,
+    CatalogService:    catalogSvc,
+    ReviewService:     reviewSvc,
+    NotificationService: notifSvc,
+    OrderService:      orderSvc,
+    UploadDir:         cfg.UploadDir,
+    MaxUploadSizeMB:   cfg.MaxUploadSizeMB,
+    SwaggerEnabled:    cfg.SwaggerEnabled,
+})
 
 	go func() {
 		<-ctx.Done()
