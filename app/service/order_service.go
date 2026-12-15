@@ -6,13 +6,17 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	"bakeorder/app/model"
 	"bakeorder/app/repository"
+	"bakeorder/helper"
 
+	"github.com/gofiber/fiber/v2"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -24,9 +28,11 @@ var (
 )
 
 type OrderService struct {
-	repo      repository.OrderRepository
-	txManager repository.TxManager
-	now       func() time.Time
+	repo            repository.OrderRepository
+	txManager       repository.TxManager
+	now             func() time.Time
+	uploadDir       string
+	maxUploadSizeMB int64
 }
 
 func NewOrderService(
@@ -38,6 +44,11 @@ func NewOrderService(
 		txManager: txManager,
 		now:       time.Now,
 	}
+}
+
+func (s *OrderService) SetUploadConfig(uploadDir string, maxSizeMB int64) {
+	s.uploadDir = uploadDir
+	s.maxUploadSizeMB = maxSizeMB
 }
 
 type categoryLoad struct {
@@ -610,4 +621,340 @@ func (s *OrderService) Cancel(
 	}
 
 	return s.repo.Cancel(ctx, orderID, actorID, strings.TrimSpace(note))
+}
+
+// EstimateHandler menangani endpoint estimasi pesanan.
+func (s *OrderService) EstimateHandler(c *fiber.Ctx) error {
+	var req model.EstimateRequest
+
+	if err := c.BodyParser(&req); err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+			"message": "Format permintaan tidak valid",
+		})
+	}
+
+	result, err := s.Estimate(c.UserContext(), req)
+	if err != nil {
+		return orderHandlerError(c, err)
+	}
+
+	return c.Status(fiber.StatusOK).JSON(fiber.Map{
+		"message": "Estimasi pesanan berhasil",
+		"data":    result,
+	})
+}
+
+// CreateHandler membuat pesanan dan menyimpan gambar referensi jika dikirim.
+func (s *OrderService) CreateHandler(c *fiber.Ctx) error {
+	var req model.CreateOrderRequest
+
+	if err := c.BodyParser(&req); err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+			"message": "Format permintaan tidak valid",
+		})
+	}
+
+	role, ok := helper.GetRole(c)
+	if !ok {
+		return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{
+			"message": "Informasi role tidak ditemukan",
+		})
+	}
+
+	var userID *int64
+
+	switch role {
+	case "customer":
+		id, exists := helper.GetUserID(c)
+		if !exists || id <= 0 {
+			return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{
+				"message": "Identitas pelanggan tidak valid",
+			})
+		}
+		userID = &id
+
+	case "staff", "admin":
+		// Pesanan walk-in tidak dikaitkan dengan akun pelanggan.
+
+	default:
+		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
+			"message": "Role tidak diizinkan membuat pesanan",
+		})
+	}
+
+	var imagePath *string
+
+	if strings.HasPrefix(strings.ToLower(c.Get("Content-Type")), "multipart/form-data") {
+		file, err := c.FormFile("reference_image")
+		if err == nil {
+			path, saveErr := helper.SaveReferenceImage(
+				file,
+				s.uploadDir,
+				s.maxUploadSizeMB,
+			)
+			if saveErr != nil {
+				return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+					"message": saveErr.Error(),
+				})
+			}
+			imagePath = &path
+		}
+	}
+
+	order, err := s.Create(
+		c.UserContext(),
+		req,
+		userID,
+		imagePath,
+	)
+	if err != nil {
+		if imagePath != nil {
+			_ = os.Remove(*imagePath)
+		}
+		return orderHandlerError(c, err)
+	}
+
+	c.Set("Location", "/orders/"+order.OrderCode)
+
+	return c.Status(fiber.StatusCreated).JSON(fiber.Map{
+		"message": "Pesanan berhasil dibuat",
+		"data":    order,
+	})
+}
+
+// MineHandler mengambil pesanan milik pelanggan yang sedang login.
+func (s *OrderService) MineHandler(c *fiber.Ctx) error {
+	userID, ok := helper.GetUserID(c)
+	if !ok || userID <= 0 {
+		return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{
+			"message": "Identitas pengguna tidak valid",
+		})
+	}
+
+	cursor, err := strconv.ParseInt(c.Query("cursor", "0"), 10, 64)
+	if err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+			"message": "Cursor tidak valid",
+		})
+	}
+
+	limit, err := strconv.Atoi(c.Query("limit", "20"))
+	if err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+			"message": "Limit tidak valid",
+		})
+	}
+
+	orders, err := s.Mine(c.UserContext(), userID, cursor, limit)
+	if err != nil {
+		return orderHandlerError(c, err)
+	}
+
+	return c.Status(fiber.StatusOK).JSON(fiber.Map{
+		"message": "Riwayat pesanan berhasil diambil",
+		"data":    orders,
+	})
+}
+
+// ListHandler mengambil daftar pesanan untuk staff atau admin.
+// Hak akses diperiksa oleh middleware pada route.
+func (s *OrderService) ListHandler(c *fiber.Ctx) error {
+	cursor, err := strconv.ParseInt(c.Query("cursor", "0"), 10, 64)
+	if err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+			"message": "Cursor tidak valid",
+		})
+	}
+
+	limit, err := strconv.Atoi(c.Query("limit", "20"))
+	if err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+			"message": "Limit tidak valid",
+		})
+	}
+
+	var pickupDate *time.Time
+	if dateValue := c.Query("pickup_date"); dateValue != "" {
+		parsedDate, parseErr := time.Parse("2006-01-02", dateValue)
+		if parseErr != nil {
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+				"message": "Format pickup_date harus YYYY-MM-DD",
+			})
+		}
+		pickupDate = &parsedDate
+	}
+
+	orders, err := s.List(
+		c.UserContext(),
+		c.Query("status"),
+		pickupDate,
+		cursor,
+		limit,
+	)
+	if err != nil {
+		return orderHandlerError(c, err)
+	}
+
+	return c.Status(fiber.StatusOK).JSON(fiber.Map{
+		"message": "Daftar pesanan berhasil diambil",
+		"data":    orders,
+	})
+}
+
+// UpdateStatusHandler mengubah status pesanan menggunakan optimistic locking.
+func (s *OrderService) UpdateStatusHandler(c *fiber.Ctx) error {
+	orderID, err := strconv.ParseInt(c.Params("id"), 10, 64)
+	if err != nil || orderID <= 0 {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+			"message": "ID pesanan tidak valid",
+		})
+	}
+
+	actorID, ok := helper.GetUserID(c)
+	if !ok || actorID <= 0 {
+		return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{
+			"message": "Identitas pengguna tidak valid",
+		})
+	}
+
+	var req struct {
+		Status string `json:"status"`
+		Note   string `json:"note"`
+	}
+
+	if err := c.BodyParser(&req); err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+			"message": "Format permintaan tidak valid",
+		})
+	}
+
+	versionHeader := strings.TrimSpace(c.Get("If-Match"))
+	versionHeader = strings.Trim(versionHeader, "\"")
+
+	expectedVersion, err := strconv.ParseInt(versionHeader, 10, 64)
+	if err != nil || expectedVersion <= 0 {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+			"message": "Header If-Match wajib berisi version pesanan yang valid",
+		})
+	}
+
+	if err := s.UpdateStatus(
+		c.UserContext(),
+		orderID,
+		req.Status,
+		actorID,
+		req.Note,
+		expectedVersion,
+	); err != nil {
+		return orderHandlerError(c, err)
+	}
+
+	return c.Status(fiber.StatusOK).JSON(fiber.Map{
+		"message": "Status pesanan berhasil diperbarui",
+	})
+}
+
+// ConfirmPaymentHandler mengonfirmasi pembayaran pesanan.
+func (s *OrderService) ConfirmPaymentHandler(c *fiber.Ctx) error {
+	orderID, err := strconv.ParseInt(c.Params("id"), 10, 64)
+	if err != nil || orderID <= 0 {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+			"message": "ID pesanan tidak valid",
+		})
+	}
+
+	actorID, ok := helper.GetUserID(c)
+	if !ok || actorID <= 0 {
+		return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{
+			"message": "Identitas pengguna tidak valid",
+		})
+	}
+
+	var req model.ConfirmPaymentRequest
+	if err := c.BodyParser(&req); err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+			"message": "Format permintaan pembayaran tidak valid",
+		})
+	}
+
+	if err := s.ConfirmPayment(
+		c.UserContext(),
+		orderID,
+		req,
+		actorID,
+	); err != nil {
+		return orderHandlerError(c, err)
+	}
+
+	return c.Status(fiber.StatusOK).JSON(fiber.Map{
+		"message": "Pembayaran berhasil dikonfirmasi",
+	})
+}
+
+// CancelHandler membatalkan pesanan milik pelanggan.
+func (s *OrderService) CancelHandler(c *fiber.Ctx) error {
+	orderID, err := strconv.ParseInt(c.Params("id"), 10, 64)
+	if err != nil || orderID <= 0 {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+			"message": "ID pesanan tidak valid",
+		})
+	}
+
+	actorID, ok := helper.GetUserID(c)
+	if !ok || actorID <= 0 {
+		return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{
+			"message": "Identitas pengguna tidak valid",
+		})
+	}
+
+	if err := s.Cancel(
+		c.UserContext(),
+		orderID,
+		actorID,
+		"Pembatalan oleh pelanggan",
+	); err != nil {
+		return orderHandlerError(c, err)
+	}
+
+	return c.Status(fiber.StatusOK).JSON(fiber.Map{
+		"message": "Pesanan berhasil dibatalkan",
+	})
+}
+
+// orderHandlerError menerjemahkan error service dan repository menjadi HTTP response.
+func orderHandlerError(c *fiber.Ctx, err error) error {
+	switch {
+	case errors.Is(err, repository.ErrNotFound):
+		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{
+			"message": "Pesanan tidak ditemukan",
+		})
+
+	case errors.Is(err, repository.ErrDuplicate):
+		return c.Status(fiber.StatusConflict).JSON(fiber.Map{
+			"message": "Data pesanan sudah tersedia",
+		})
+
+	case errors.Is(err, repository.ErrConflict):
+		return c.Status(fiber.StatusConflict).JSON(fiber.Map{
+			"message": "Pesanan mengalami konflik perubahan",
+		})
+
+	case errors.Is(err, repository.ErrInvalidID),
+		errors.Is(err, ErrInvalidOrderRequest),
+		errors.Is(err, ErrMinimumOrderQty):
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+			"message": err.Error(),
+		})
+
+	case errors.Is(err, ErrLeadTimeNotMet),
+		errors.Is(err, ErrDailyCapacityReached):
+		return c.Status(fiber.StatusConflict).JSON(fiber.Map{
+			"message": err.Error(),
+		})
+
+	default:
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
+			"message": "Terjadi kesalahan saat memproses pesanan",
+		})
+	}
 }
