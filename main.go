@@ -112,41 +112,49 @@ func run() error {
 	}
 	perms := service.NewPermissionSet(grants)
 
-	userRepo := repository.NewUserRepository(pgPool)
-	tokenRepo := repository.NewRefreshTokenRepository(pgPool)
-	authSvc := service.NewAuthService(userRepo, tokenRepo, jwtMgr, cfg.JWTRefreshTTL)
+userRepo := repository.NewUserRepository(pgPool)
+tokenRepo := repository.NewRefreshTokenRepository(pgPool)
+authSvc := service.NewAuthService(userRepo, tokenRepo, jwtMgr, cfg.JWTRefreshTTL)
 
-	catalogRepo := repository.NewCatalogRepository(pgPool)
-	catalogSvc := service.NewCatalogService(catalogRepo)
+catalogRepo := repository.NewCatalogRepository(pgPool)
+catalogSvc := service.NewCatalogService(catalogRepo)
 
-	reviewRepo := repository.NewReviewRepository(mongoClient.Database(cfg.MongoDatabase))
-	if err := reviewRepo.EnsureIndexes(dbCtx); err != nil {
-		return err
-	}
-	reviewSvc := service.NewReviewService(reviewRepo, catalogRepo)
+reviewRepo := repository.NewReviewRepository(mongoClient.Database(cfg.MongoDatabase))
+if err := reviewRepo.EnsureIndexes(dbCtx); err != nil {
+    return err
+}
+reviewSvc := service.NewReviewService(reviewRepo, catalogRepo)
 
-	notifRepo := repository.NewNotificationRepository(pgPool)
-	notifSvc := service.NewNotificationService(notifRepo)
+notifRepo := repository.NewNotificationRepository(pgPool)
+notifSvc := service.NewNotificationService(notifRepo)
 
-	if cfg.AppRole == "all" {
-		if stopWorker := startWorker(ctx, cfg, logger, pgPool); stopWorker != nil {
-			defer stopWorker()
-		}
-	}
+// Inisialisasi Order
+orderRepo := repository.NewPostgresOrderRepository(pgPool)
+txManager := repository.NewTxManager(pgPool)
+orderSvc := service.NewOrderService(orderRepo, txManager)
 
-	app := config.NewApp(cfg)
+if cfg.AppRole == "all" {
+    if stopWorker := startWorker(ctx, cfg, logger, pgPool); stopWorker != nil {
+        defer stopWorker()
+    }
+}
 
-	route.SetupRoutes(app, route.Dependencies{
-		PGPool:              pgPool,
-		MongoClient:         mongoClient,
-		JWT:                 jwtMgr,
-		Permissions:         perms,
-		AuthService:         authSvc,
-		CatalogService:      catalogSvc,
-		ReviewService:       reviewSvc,
-		NotificationService: notifSvc,
-		SwaggerEnabled:      cfg.SwaggerEnabled,
-	})
+app := config.NewApp(cfg)
+
+route.SetupRoutes(app, route.Dependencies{
+    PGPool:            pgPool,
+    MongoClient:       mongoClient,
+    JWT:               jwtMgr,
+    Permissions:       perms,
+    AuthService:       authSvc,
+    CatalogService:    catalogSvc,
+    ReviewService:     reviewSvc,
+    NotificationService: notifSvc,
+    OrderService:      orderSvc,
+    UploadDir:         cfg.UploadDir,
+    MaxUploadSizeMB:   cfg.MaxUploadSizeMB,
+    SwaggerEnabled:    cfg.SwaggerEnabled,
+})
 
 	go func() {
 		<-ctx.Done()

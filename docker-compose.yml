@@ -1,0 +1,69 @@
+﻿services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: bakeorder-postgres
+    environment:
+      POSTGRES_USER: ${DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-bakeorder_local}
+      POSTGRES_DB: ${DB_NAME:-bakeorder}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-postgres} -d ${DB_NAME:-bakeorder}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  mongo:
+    image: mongo:8
+    container_name: bakeorder-mongo
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo_data:/data/db
+
+  redis:
+    image: redis:7-alpine
+    container_name: bakeorder-redis
+    ports:
+      - "6379:6379"
+
+  app:
+    build: .
+    container_name: bakeorder-app
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mongo:
+        condition: service_started
+    environment:
+      APP_PORT: "3000"
+      APP_ENV: development
+      APP_ROLE: api
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_USER: ${DB_USER:-postgres}
+      DB_PASSWORD: ${DB_PASSWORD:-bakeorder_local}
+      DB_NAME: ${DB_NAME:-bakeorder}
+      DB_SSLMODE: disable
+      DB_MAX_CONNS: "5"
+      MONGO_URI: mongodb://mongo:27017
+      MONGO_DATABASE: bakeorder
+      REDIS_ADDR: redis:6379
+      REDIS_PASSWORD: ""
+      REDIS_DB: "0"
+      JWT_SECRET: ${JWT_SECRET:-bakeorder_local_secret_change_before_deployment}
+      JWT_ACCESS_TTL: 15m
+      JWT_REFRESH_TTL: 168h
+      LOG_LEVEL: debug
+      LOG_FILE: logs/app.log
+      UPLOAD_DIR: uploads
+      MAX_UPLOAD_SIZE_MB: "5"
+    ports:
+      - "3000:3000"
+
+volumes:
+  postgres_data:
+  mongo_data:
