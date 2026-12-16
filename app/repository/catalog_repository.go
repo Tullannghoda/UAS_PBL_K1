@@ -14,6 +14,7 @@ type CatalogRepository interface {
 	ListCategories(ctx context.Context) ([]model.Category, error)
 	ListProducts(ctx context.Context, filter model.ProductFilter) ([]model.Product, bool, error)
 	ProductExists(ctx context.Context, id int64) (bool, error)
+	HasCompletedOrderForProduct(ctx context.Context, userID, productID int64) (bool, error)
 }
 
 type catalogPostgresRepository struct {
@@ -208,4 +209,22 @@ func (r *catalogPostgresRepository) ProductExists(ctx context.Context, id int64)
 		return false, fmt.Errorf("check product exists: %w", err)
 	}
 	return exists, nil
+}
+
+func (r *catalogPostgresRepository) HasCompletedOrderForProduct(ctx context.Context, userID, productID int64) (bool, error) {
+	var eligible bool
+	err := r.pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1
+			FROM orders o
+			JOIN order_items oi ON oi.order_id = o.id
+			WHERE o.user_id = $1
+			  AND o.status = 'completed'
+			  AND oi.product_id = $2
+		)`, userID, productID,
+	).Scan(&eligible)
+	if err != nil {
+		return false, fmt.Errorf("check completed order for product: %w", err)
+	}
+	return eligible, nil
 }
