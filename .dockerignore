@@ -17,4 +17,4 @@ dist/
 
 tests/
 README.md
-docs/
+docs/*.md
