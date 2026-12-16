@@ -10,6 +10,7 @@
       - "5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
+      - ./migrations:/docker-entrypoint-initdb.d:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-postgres} -d ${DB_NAME:-bakeorder}"]
       interval: 10s
@@ -29,6 +30,11 @@
     container_name: bakeorder-redis
     ports:
       - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
   app:
     build: .
@@ -38,22 +44,31 @@
         condition: service_healthy
       mongo:
         condition: service_started
+      redis:
+        condition: service_healthy
     environment:
       APP_PORT: "3000"
       APP_ENV: development
-      APP_ROLE: api
+      APP_ROLE: all
+      SWAGGER_ENABLED: "true"
       DB_HOST: postgres
       DB_PORT: "5432"
       DB_USER: ${DB_USER:-postgres}
       DB_PASSWORD: ${DB_PASSWORD:-bakeorder_local}
       DB_NAME: ${DB_NAME:-bakeorder}
       DB_SSLMODE: disable
-      DB_MAX_CONNS: "5"
+      DB_MAX_CONNS: "10"
       MONGO_URI: mongodb://mongo:27017
       MONGO_DATABASE: bakeorder
       REDIS_ADDR: redis:6379
       REDIS_PASSWORD: ""
       REDIS_DB: "0"
+      WORKER_CONCURRENCY: "5"
+      RELAY_INTERVAL_MS: "1000"
+      RELAY_BATCH: "100"
+      MAILER_DELAY_MS: "50"
+      MAILER_FAIL_EVERY: "0"
+      MAIL_LOG_FILE: logs/mail.log
       JWT_SECRET: ${JWT_SECRET:-bakeorder_local_secret_change_before_deployment}
       JWT_ACCESS_TTL: 15m
       JWT_REFRESH_TTL: 168h

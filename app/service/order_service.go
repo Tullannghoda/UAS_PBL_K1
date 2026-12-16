@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -30,6 +31,7 @@ var (
 type OrderService struct {
 	repo            repository.OrderRepository
 	txManager       repository.TxManager
+	outbox          repository.OutboxRepository
 	now             func() time.Time
 	uploadDir       string
 	maxUploadSizeMB int64
@@ -44,6 +46,10 @@ func NewOrderService(
 		txManager: txManager,
 		now:       time.Now,
 	}
+}
+
+func (s *OrderService) SetOutbox(outbox repository.OutboxRepository) {
+	s.outbox = outbox
 }
 
 func (s *OrderService) SetUploadConfig(uploadDir string, maxSizeMB int64) {
@@ -419,6 +425,20 @@ func (s *OrderService) Create(
 			return fmt.Errorf("gagal menyimpan pesanan: %w", err)
 		}
 
+		if s.outbox != nil && order.UserID != nil && *order.UserID > 0 {
+			if err := s.outbox.InsertWithExec(ctx, tx, model.EventOrderCreated, model.OrderNotificationEvent{
+				OrderID:      order.ID,
+				OrderCode:    order.OrderCode,
+				UserID:       *order.UserID,
+				CustomerName: order.CustomerName,
+				Status:       order.Status,
+				TotalPrice:   order.TotalPrice,
+				PickupAt:     order.PickupAt,
+			}); err != nil {
+				return fmt.Errorf("gagal mencatat event outbox: %w", err)
+			}
+		}
+
 		return nil
 	})
 
@@ -544,12 +564,38 @@ func (s *OrderService) UpdateStatus(
 		)
 	}
 
+	trimmedNote := strings.TrimSpace(note)
+	if s.outbox != nil && current.Order.UserID != nil && *current.Order.UserID > 0 {
+		return s.txManager.WithTx(ctx, func(tx pgx.Tx) error {
+			if err := s.repo.WithTx(tx).UpdateStatus(
+				ctx,
+				orderID,
+				status,
+				actorID,
+				trimmedNote,
+				expectedVersion,
+			); err != nil {
+				return err
+			}
+			return s.outbox.InsertWithExec(ctx, tx, model.EventOrderStatusChanged, model.OrderNotificationEvent{
+				OrderID:      current.Order.ID,
+				OrderCode:    current.Order.OrderCode,
+				UserID:       *current.Order.UserID,
+				CustomerName: current.Order.CustomerName,
+				Status:       status,
+				TotalPrice:   current.Order.TotalPrice,
+				PickupAt:     current.Order.PickupAt,
+				Note:         trimmedNote,
+			})
+		})
+	}
+
 	return s.repo.UpdateStatus(
 		ctx,
 		orderID,
 		status,
 		actorID,
-		strings.TrimSpace(note),
+		trimmedNote,
 		expectedVersion,
 	)
 }
@@ -620,7 +666,26 @@ func (s *OrderService) Cancel(
 		return fmt.Errorf("%w: hanya pesanan pending yang dapat dibatalkan", ErrInvalidOrderRequest)
 	}
 
-	return s.repo.Cancel(ctx, orderID, actorID, strings.TrimSpace(note))
+	trimmedNote := strings.TrimSpace(note)
+	if s.outbox != nil && order.Order.UserID != nil && *order.Order.UserID > 0 {
+		return s.txManager.WithTx(ctx, func(tx pgx.Tx) error {
+			if err := s.repo.WithTx(tx).Cancel(ctx, orderID, actorID, trimmedNote); err != nil {
+				return err
+			}
+			return s.outbox.InsertWithExec(ctx, tx, model.EventOrderCancelled, model.OrderNotificationEvent{
+				OrderID:      order.Order.ID,
+				OrderCode:    order.Order.OrderCode,
+				UserID:       *order.Order.UserID,
+				CustomerName: order.Order.CustomerName,
+				Status:       "cancelled",
+				TotalPrice:   order.Order.TotalPrice,
+				PickupAt:     order.Order.PickupAt,
+				Note:         trimmedNote,
+			})
+		})
+	}
+
+	return s.repo.Cancel(ctx, orderID, actorID, trimmedNote)
 }
 
 // @Summary      Estimasi harga dan waktu ambil
@@ -671,10 +736,26 @@ func (s *OrderService) EstimateHandler(c *fiber.Ctx) error {
 func (s *OrderService) CreateHandler(c *fiber.Ctx) error {
 	var req model.CreateOrderRequest
 
-	if err := c.BodyParser(&req); err != nil {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
-			"message": "Format permintaan tidak valid",
-		})
+	isMultipart := strings.HasPrefix(strings.ToLower(c.Get("Content-Type")), "multipart/form-data")
+	if isMultipart && strings.TrimSpace(c.FormValue("payload")) != "" {
+		if err := json.Unmarshal([]byte(c.FormValue("payload")), &req); err != nil {
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+				"message": "Format field payload multipart tidak valid",
+			})
+		}
+	} else {
+		if err := c.BodyParser(&req); err != nil {
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+				"message": "Format permintaan tidak valid",
+			})
+		}
+		if isMultipart && len(req.Items) == 0 && strings.TrimSpace(c.FormValue("items")) != "" {
+			if err := json.Unmarshal([]byte(c.FormValue("items")), &req.Items); err != nil {
+				return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+					"message": "Format field items multipart tidak valid",
+				})
+			}
+		}
 	}
 
 	role, ok := helper.GetRole(c)

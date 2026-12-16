@@ -131,7 +131,9 @@ notifSvc := service.NewNotificationService(notifRepo)
 // Inisialisasi Order
 orderRepo := repository.NewPostgresOrderRepository(pgPool)
 txManager := repository.NewTxManager(pgPool)
+outboxRepo := repository.NewOutboxRepository(pgPool)
 orderSvc := service.NewOrderService(orderRepo, txManager)
+orderSvc.SetOutbox(outboxRepo)
 
 if cfg.AppRole == "all" {
     if stopWorker := startWorker(ctx, cfg, logger, pgPool); stopWorker != nil {

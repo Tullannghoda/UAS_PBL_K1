@@ -21,7 +21,7 @@ func NewPostgresOrderRepository(db DBTX) *PostgresOrderRepository {
 }
 
 // WithTx returns a repository that uses the provided transaction.
-func (r *PostgresOrderRepository) WithTx(tx DBTX) *PostgresOrderRepository {
+func (r *PostgresOrderRepository) WithTx(tx DBTX) OrderRepository {
 	return &PostgresOrderRepository{db: tx}
 }
 
