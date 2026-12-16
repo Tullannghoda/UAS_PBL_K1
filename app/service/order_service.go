@@ -623,7 +623,18 @@ func (s *OrderService) Cancel(
 	return s.repo.Cancel(ctx, orderID, actorID, strings.TrimSpace(note))
 }
 
-// EstimateHandler menangani endpoint estimasi pesanan.
+// @Summary      Estimasi harga dan waktu ambil
+// @Description  Menghitung total harga dan waktu pengambilan tercepat (Smart Dynamic Lead Time). Wajib login.
+// @Tags         Pesanan
+// @Accept       json
+// @Produce      json
+// @Security     BearerAuth
+// @Param        body  body      model.EstimateRequest  true  "Waktu ambil dan item pesanan"
+// @Success      200   {object}  model.WebResponse{data=model.EstimateResponse}
+// @Failure      400   {object}  model.ErrorResponse
+// @Failure      401   {object}  model.ErrorResponse
+// @Failure      409   {object}  model.ErrorResponse
+// @Router       /orders/estimate [post]
 func (s *OrderService) EstimateHandler(c *fiber.Ctx) error {
 	var req model.EstimateRequest
 
@@ -644,7 +655,19 @@ func (s *OrderService) EstimateHandler(c *fiber.Ctx) error {
 	})
 }
 
-// CreateHandler membuat pesanan dan menyimpan gambar referensi jika dikirim.
+// @Summary      Buat pesanan
+// @Description  Customer membuat pesanan online, staff/admin membuat pesanan walk-in. Handler juga membaca file referensi desain dari field form reference_image jika dikirim sebagai multipart/form-data (Swagger UI hanya mencoba body JSON).
+// @Tags         Pesanan
+// @Accept       json
+// @Produce      json
+// @Security     BearerAuth
+// @Param        body  body      model.CreateOrderRequest  true  "Data pemesan dan item pesanan"
+// @Success      201   {object}  model.WebResponse{data=model.Order}
+// @Failure      400   {object}  model.ErrorResponse
+// @Failure      401   {object}  model.ErrorResponse
+// @Failure      403   {object}  model.ErrorResponse
+// @Failure      409   {object}  model.ErrorResponse
+// @Router       /orders [post]
 func (s *OrderService) CreateHandler(c *fiber.Ctx) error {
 	var req model.CreateOrderRequest
 
@@ -722,7 +745,18 @@ func (s *OrderService) CreateHandler(c *fiber.Ctx) error {
 	})
 }
 
-// MineHandler mengambil pesanan milik pelanggan yang sedang login.
+// @Summary      Riwayat pesanan saya
+// @Description  Daftar pesanan milik customer yang sedang login. Cursor berupa ID pesanan terakhir (angka).
+// @Tags         Pesanan
+// @Produce      json
+// @Security     BearerAuth
+// @Param        cursor  query     int  false  "ID pesanan terakhir dari halaman sebelumnya (default 0)"
+// @Param        limit   query     int  false  "Jumlah data (default 20, maks 100)"
+// @Success      200     {object}  model.WebResponse{data=[]model.OrderResponse}
+// @Failure      400     {object}  model.ErrorResponse
+// @Failure      401     {object}  model.ErrorResponse
+// @Failure      403     {object}  model.ErrorResponse
+// @Router       /orders/mine [get]
 func (s *OrderService) MineHandler(c *fiber.Ctx) error {
 	userID, ok := helper.GetUserID(c)
 	if !ok || userID <= 0 {
@@ -756,8 +790,20 @@ func (s *OrderService) MineHandler(c *fiber.Ctx) error {
 	})
 }
 
-// ListHandler mengambil daftar pesanan untuk staff atau admin.
-// Hak akses diperiksa oleh middleware pada route.
+// @Summary      Daftar seluruh antrean pesanan
+// @Description  Untuk staff dan admin (permission order:list). Bisa difilter status dan tanggal ambil.
+// @Tags         Pesanan
+// @Produce      json
+// @Security     BearerAuth
+// @Param        status       query     string  false  "pending, confirmed, in_production, ready, completed, cancelled, atau rejected"
+// @Param        pickup_date  query     string  false  "Tanggal ambil, format YYYY-MM-DD"
+// @Param        cursor       query     int     false  "ID pesanan terakhir dari halaman sebelumnya (default 0)"
+// @Param        limit        query     int     false  "Jumlah data (default 20, maks 100)"
+// @Success      200          {object}  model.WebResponse{data=[]model.OrderResponse}
+// @Failure      400          {object}  model.ErrorResponse
+// @Failure      401          {object}  model.ErrorResponse
+// @Failure      403          {object}  model.ErrorResponse
+// @Router       /orders [get]
 func (s *OrderService) ListHandler(c *fiber.Ctx) error {
 	cursor, err := strconv.ParseInt(c.Query("cursor", "0"), 10, 64)
 	if err != nil {
@@ -801,7 +847,22 @@ func (s *OrderService) ListHandler(c *fiber.Ctx) error {
 	})
 }
 
-// UpdateStatusHandler mengubah status pesanan menggunakan optimistic locking.
+// @Summary      Ubah status pesanan
+// @Description  Untuk staff dan admin (permission order:update:status). Memakai optimistic locking: header If-Match wajib berisi nilai version pesanan.
+// @Tags         Pesanan
+// @Accept       json
+// @Produce      json
+// @Security     BearerAuth
+// @Param        id        path      int                             true  "ID pesanan"
+// @Param        If-Match  header    int                             true  "Version pesanan saat ini"
+// @Param        body      body      model.UpdateOrderStatusRequest  true  "Status baru dan catatan"
+// @Success      200       {object}  model.WebResponse
+// @Failure      400       {object}  model.ErrorResponse
+// @Failure      401       {object}  model.ErrorResponse
+// @Failure      403       {object}  model.ErrorResponse
+// @Failure      404       {object}  model.ErrorResponse
+// @Failure      409       {object}  model.ErrorResponse
+// @Router       /orders/{id}/status [patch]
 func (s *OrderService) UpdateStatusHandler(c *fiber.Ctx) error {
 	orderID, err := strconv.ParseInt(c.Params("id"), 10, 64)
 	if err != nil || orderID <= 0 {
@@ -854,7 +915,20 @@ func (s *OrderService) UpdateStatusHandler(c *fiber.Ctx) error {
 	})
 }
 
-// ConfirmPaymentHandler mengonfirmasi pembayaran pesanan.
+// @Summary      Konfirmasi pembayaran manual
+// @Description  Untuk staff dan admin (permission order:confirm:payment). Mencatat pembayaran dp_paid atau paid di kasir.
+// @Tags         Pesanan
+// @Accept       json
+// @Produce      json
+// @Security     BearerAuth
+// @Param        id    path      int                           true  "ID pesanan"
+// @Param        body  body      model.ConfirmPaymentRequest   true  "Status, metode, dan jumlah pembayaran"
+// @Success      200   {object}  model.WebResponse
+// @Failure      400   {object}  model.ErrorResponse
+// @Failure      401   {object}  model.ErrorResponse
+// @Failure      403   {object}  model.ErrorResponse
+// @Failure      404   {object}  model.ErrorResponse
+// @Router       /orders/{id}/payment [patch]
 func (s *OrderService) ConfirmPaymentHandler(c *fiber.Ctx) error {
 	orderID, err := strconv.ParseInt(c.Params("id"), 10, 64)
 	if err != nil || orderID <= 0 {
@@ -891,7 +965,18 @@ func (s *OrderService) ConfirmPaymentHandler(c *fiber.Ctx) error {
 	})
 }
 
-// CancelHandler membatalkan pesanan milik pelanggan.
+// @Summary      Batalkan pesanan
+// @Description  Customer membatalkan pesanannya sendiri selama status masih pending.
+// @Tags         Pesanan
+// @Produce      json
+// @Security     BearerAuth
+// @Param        id   path      int  true  "ID pesanan"
+// @Success      200  {object}  model.WebResponse
+// @Failure      400  {object}  model.ErrorResponse
+// @Failure      401  {object}  model.ErrorResponse
+// @Failure      403  {object}  model.ErrorResponse
+// @Failure      404  {object}  model.ErrorResponse
+// @Router       /orders/{id}/cancel [post]
 func (s *OrderService) CancelHandler(c *fiber.Ctx) error {
 	orderID, err := strconv.ParseInt(c.Params("id"), 10, 64)
 	if err != nil || orderID <= 0 {
