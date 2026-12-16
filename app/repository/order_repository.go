@@ -10,7 +10,7 @@ import (
 // OrderRepository defines the contract for order data operations.
 type OrderRepository interface {
 	// WithTx returns a repository that uses the provided transaction.
-	WithTx(tx DBTX) *PostgresOrderRepository
+	WithTx(tx DBTX) OrderRepository
 
 	// GetProductPricing retrieves product, variant, and topping prices.
 	GetProductPricing(
