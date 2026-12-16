@@ -25,6 +25,47 @@ definitions:
       slug:
         type: string
     type: object
+  model.ConfirmPaymentRequest:
+    properties:
+      paid_amount:
+        type: integer
+      payment_method:
+        maxLength: 50
+        type: string
+      payment_status:
+        enum:
+        - dp_paid
+        - paid
+        type: string
+    required:
+    - paid_amount
+    - payment_method
+    - payment_status
+    type: object
+  model.CreateOrderRequest:
+    properties:
+      customer_name:
+        maxLength: 150
+        minLength: 2
+        type: string
+      customer_phone:
+        maxLength: 30
+        type: string
+      items:
+        items:
+          $ref: '#/definitions/model.OrderItemRequest'
+        minItems: 1
+        type: array
+      notes:
+        type: string
+      pickup_at:
+        type: string
+    required:
+    - customer_name
+    - customer_phone
+    - items
+    - pickup_at
+    type: object
   model.CreateReviewRequest:
     properties:
       comment:
@@ -60,6 +101,9 @@ definitions:
       success:
         type: boolean
     type: object
+  model.CustomSpec:
+    additionalProperties: {}
+    type: object
   model.ErrorResponse:
     properties:
       code:
@@ -69,6 +113,28 @@ definitions:
         type: string
       success:
         type: boolean
+    type: object
+  model.EstimateRequest:
+    properties:
+      items:
+        items:
+          $ref: '#/definitions/model.OrderItemRequest'
+        minItems: 1
+        type: array
+      pickup_at:
+        type: string
+    required:
+    - items
+    - pickup_at
+    type: object
+  model.EstimateResponse:
+    properties:
+      earliest_pickup_at:
+        type: string
+      is_busy:
+        type: boolean
+      total_price:
+        type: integer
     type: object
   model.LoginRequest:
     properties:
@@ -100,6 +166,133 @@ definitions:
         type: string
       user_id:
         type: integer
+    type: object
+  model.Order:
+    properties:
+      created_at:
+        type: string
+      customer_name:
+        type: string
+      customer_phone:
+        type: string
+      earliest_pickup_snapshot:
+        type: string
+      id:
+        type: integer
+      notes:
+        type: string
+      order_channel:
+        type: string
+      order_code:
+        type: string
+      paid_amount:
+        type: integer
+      paid_at:
+        type: string
+      payment_confirmed_by:
+        type: integer
+      payment_method:
+        type: string
+      payment_status:
+        type: string
+      pickup_at:
+        type: string
+      status:
+        type: string
+      total_price:
+        type: integer
+      updated_at:
+        type: string
+      user_id:
+        type: integer
+      version:
+        type: integer
+    type: object
+  model.OrderItem:
+    properties:
+      custom_spec:
+        $ref: '#/definitions/model.CustomSpec'
+      id:
+        type: integer
+      order_id:
+        type: integer
+      product_id:
+        type: integer
+      quantity:
+        type: integer
+      reference_image_url:
+        type: string
+      subtotal:
+        type: integer
+      unit_price:
+        type: integer
+      variant_id:
+        type: integer
+    type: object
+  model.OrderItemRequest:
+    properties:
+      custom_spec:
+        $ref: '#/definitions/model.CustomSpec'
+      product_id:
+        type: integer
+      quantity:
+        type: integer
+      topping_ids:
+        items:
+          type: integer
+        type: array
+      variant_id:
+        type: integer
+    required:
+    - product_id
+    - quantity
+    type: object
+  model.OrderItemTopping:
+    properties:
+      extra_price:
+        type: integer
+      id:
+        type: integer
+      order_item_id:
+        type: integer
+      topping_id:
+        type: integer
+      topping_name:
+        type: string
+    type: object
+  model.OrderResponse:
+    properties:
+      items:
+        items:
+          $ref: '#/definitions/model.OrderItem'
+        type: array
+      order:
+        $ref: '#/definitions/model.Order'
+      status_logs:
+        items:
+          $ref: '#/definitions/model.OrderStatusLog'
+        type: array
+      toppings:
+        items:
+          $ref: '#/definitions/model.OrderItemTopping'
+        type: array
+    type: object
+  model.OrderStatusLog:
+    properties:
+      actor_id:
+        type: integer
+      created_at:
+        type: string
+      from_status:
+        type: string
+      id:
+        type: integer
+      note:
+        type: string
+      order_id:
+        type: integer
+      to_status:
+        type: string
     type: object
   model.Product:
     properties:
@@ -219,6 +412,21 @@ definitions:
         type: integer
       name:
         type: string
+    type: object
+  model.UpdateOrderStatusRequest:
+    properties:
+      note:
+        type: string
+      status:
+        enum:
+        - confirmed
+        - in_production
+        - ready
+        - completed
+        - rejected
+        type: string
+    required:
+    - status
     type: object
   model.UserResponse:
     properties:
@@ -384,24 +592,6 @@ paths:
       summary: Daftar kategori kue
       tags:
       - Katalog
-  /health:
-    get:
-      description: Ping PostgreSQL dan MongoDB. Mengembalikan 503 jika salah satunya
-        terputus.
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/model.WebResponse'
-        "503":
-          description: Service Unavailable
-          schema:
-            $ref: '#/definitions/model.WebResponse'
-      summary: Health check
-      tags:
-      - Sistem
   /notifications/mine:
     get:
       description: Daftar notifikasi status pesanan milik pengguna yang sedang login.
@@ -433,6 +623,329 @@ paths:
       summary: Notifikasi milik saya
       tags:
       - Notifikasi
+  /orders:
+    get:
+      description: Untuk staff dan admin (permission order:list). Bisa difilter status
+        dan tanggal ambil.
+      parameters:
+      - description: pending, confirmed, in_production, ready, completed, cancelled,
+          atau rejected
+        in: query
+        name: status
+        type: string
+      - description: Tanggal ambil, format YYYY-MM-DD
+        in: query
+        name: pickup_date
+        type: string
+      - description: ID pesanan terakhir dari halaman sebelumnya (default 0)
+        in: query
+        name: cursor
+        type: integer
+      - description: Jumlah data (default 20, maks 100)
+        in: query
+        name: limit
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/model.WebResponse'
+            - properties:
+                data:
+                  items:
+                    $ref: '#/definitions/model.OrderResponse'
+                  type: array
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/model.ErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/model.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/model.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Daftar seluruh antrean pesanan
+      tags:
+      - Pesanan
+    post:
+      consumes:
+      - application/json
+      description: Customer membuat pesanan online, staff/admin membuat pesanan walk-in.
+        Handler juga membaca file referensi desain dari field form reference_image
+        jika dikirim sebagai multipart/form-data (Swagger UI hanya mencoba body JSON).
+      parameters:
+      - description: Data pemesan dan item pesanan
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/model.CreateOrderRequest'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created
+          schema:
+            allOf:
+            - $ref: '#/definitions/model.WebResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/model.Order'
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/model.ErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/model.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/model.ErrorResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/model.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Buat pesanan
+      tags:
+      - Pesanan
+  /orders/{id}/cancel:
+    post:
+      description: Customer membatalkan pesanannya sendiri selama status masih pending.
+      parameters:
+      - description: ID pesanan
+        in: path
+        name: id
+        required: true
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/model.WebResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/model.ErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/model.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/model.ErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/model.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Batalkan pesanan
+      tags:
+      - Pesanan
+  /orders/{id}/payment:
+    patch:
+      consumes:
+      - application/json
+      description: Untuk staff dan admin (permission order:confirm:payment). Mencatat
+        pembayaran dp_paid atau paid di kasir.
+      parameters:
+      - description: ID pesanan
+        in: path
+        name: id
+        required: true
+        type: integer
+      - description: Status, metode, dan jumlah pembayaran
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/model.ConfirmPaymentRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/model.WebResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/model.ErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/model.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/model.ErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/model.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Konfirmasi pembayaran manual
+      tags:
+      - Pesanan
+  /orders/{id}/status:
+    patch:
+      consumes:
+      - application/json
+      description: 'Untuk staff dan admin (permission order:update:status). Memakai
+        optimistic locking: header If-Match wajib berisi nilai version pesanan.'
+      parameters:
+      - description: ID pesanan
+        in: path
+        name: id
+        required: true
+        type: integer
+      - description: Version pesanan saat ini
+        in: header
+        name: If-Match
+        required: true
+        type: integer
+      - description: Status baru dan catatan
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/model.UpdateOrderStatusRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/model.WebResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/model.ErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/model.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/model.ErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/model.ErrorResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/model.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Ubah status pesanan
+      tags:
+      - Pesanan
+  /orders/estimate:
+    post:
+      consumes:
+      - application/json
+      description: Menghitung total harga dan waktu pengambilan tercepat (Smart Dynamic
+        Lead Time). Wajib login.
+      parameters:
+      - description: Waktu ambil dan item pesanan
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/model.EstimateRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/model.WebResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/model.EstimateResponse'
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/model.ErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/model.ErrorResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/model.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Estimasi harga dan waktu ambil
+      tags:
+      - Pesanan
+  /orders/mine:
+    get:
+      description: Daftar pesanan milik customer yang sedang login. Cursor berupa
+        ID pesanan terakhir (angka).
+      parameters:
+      - description: ID pesanan terakhir dari halaman sebelumnya (default 0)
+        in: query
+        name: cursor
+        type: integer
+      - description: Jumlah data (default 20, maks 100)
+        in: query
+        name: limit
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/model.WebResponse'
+            - properties:
+                data:
+                  items:
+                    $ref: '#/definitions/model.OrderResponse'
+                  type: array
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/model.ErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/model.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/model.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Riwayat pesanan saya
+      tags:
+      - Pesanan
   /products:
     get:
       description: Produk beserta varian dan topping, dengan filter dan cursor pagination.
