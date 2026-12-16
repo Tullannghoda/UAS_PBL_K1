@@ -153,7 +153,14 @@ func (s *ReviewService) ensureProductExists(ctx context.Context, productID int64
 	return nil
 }
 
-func (s *ReviewService) ensureCanReview(_ context.Context, _ int64, _ int64) error {
+func (s *ReviewService) ensureCanReview(ctx context.Context, userID, productID int64) error {
+	eligible, err := s.catalog.HasCompletedOrderForProduct(ctx, userID, productID)
+	if err != nil {
+		return helper.Internal(err)
+	}
+	if !eligible {
+		return helper.Forbidden("ulasan hanya dapat diberikan setelah pesanan produk ini selesai")
+	}
 	return nil
 }
 
